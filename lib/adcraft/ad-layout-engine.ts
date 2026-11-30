@@ -146,6 +146,94 @@ export function calculateProductPlacement(
   return { x, y }
 }
 
+function getSpacingMultiplier(spacing?: "compact" | "normal" | "relaxed"): number {
+  if (spacing === "compact") return 0.75
+  if (spacing === "relaxed") return 1.25
+  return 1
+}
+
+function scaleGap(baseGap: number, multiplier: number): number {
+  return multiplier === 1 ? baseGap : Math.round(baseGap * multiplier)
+}
+
+function resolveFontSize(baseSize: number, fontScale?: number): number {
+  if (!fontScale || fontScale === 1) return baseSize
+  return Math.max(12, Math.round(baseSize * fontScale))
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace("#", "").trim()
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map(ch => ch + ch)
+          .join("")
+      : clean
+  if (full.length !== 6) return hex
+  const r = parseInt(full.slice(0, 2), 16)
+  const g = parseInt(full.slice(2, 4), 16)
+  const b = parseInt(full.slice(4, 6), 16)
+  if ([r, g, b].some(Number.isNaN)) return hex
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`
+}
+
+function fitAndPlaceProduct(
+  placement: "center" | "right" | "bottom" | "floating" | undefined,
+  rawProductW: number,
+  rawProductH: number,
+  availableBox: { x: number; y: number; width: number; height: number },
+  format: AdFormatName,
+  productScale?: number
+): Rect & { aspectRatio: number } {
+  const productAspect = rawProductW / rawProductH
+  const baseFitted = fitWithinBox(
+    rawProductW,
+    rawProductH,
+    availableBox.width,
+    availableBox.height
+  )
+  const fittedProduct =
+    !productScale || productScale === 1
+      ? baseFitted
+      : fitWithinBox(
+          rawProductW,
+          rawProductH,
+          Math.min(availableBox.width, Math.max(48, Math.round(baseFitted.width * productScale))),
+          Math.min(availableBox.height, Math.max(48, Math.round(baseFitted.height * productScale)))
+        )
+
+  const productPos = calculateProductPlacement(
+    placement,
+    fittedProduct,
+    availableBox,
+    format
+  )
+
+  return {
+    x: productPos.x,
+    y: productPos.y,
+    width: fittedProduct.width,
+    height: fittedProduct.height,
+    aspectRatio: productAspect
+  }
+}
+
+function alignRectX(
+  regionX: number,
+  regionWidth: number,
+  itemWidth: number,
+  align: "left" | "center" | "right"
+): number {
+  if (align === "center") {
+    return regionX + Math.round((regionWidth - itemWidth) / 2)
+  }
+  if (align === "right") {
+    return regionX + regionWidth - itemWidth
+  }
+  return regionX
+}
+
 /**
  * Pure layout calculation engine for AdCraft AI.
  * Computes deterministic bounding boxes, safe margins, and typography layout.
@@ -170,23 +258,44 @@ export function calculateAdLayout(
     throw new AdLayoutError("Safe margin constraints exceed canvas dimensions")
   }
 
+  const styling = input.styling
+  const spacingMult = getSpacingMultiplier(styling?.spacing)
+  const fontScale = styling?.fontScale
+  const productScale = styling?.productScale
+  const includeDescription = Boolean(
+    input.description?.trim() && styling?.showDescription !== false
+  )
+  const resolvedBadgeText =
+    styling?.showBadge === false
+      ? ""
+      : input.badgeText !== undefined
+        ? input.badgeText.trim()
+        : [input.price, input.offer].filter(Boolean).join(" • ")
+  const hasProductImage =
+    Boolean(input.productImage) && styling?.showProduct !== false
+
   // 1. Background Cover Calculation
   const bgDimensions = assetDimensions?.background || {
     width: canvasWidth,
     height: canvasHeight
   }
-  const bgLayout = calculateBackgroundCover(
+  const baseBgLayout = calculateBackgroundCover(
     canvasWidth,
     canvasHeight,
     bgDimensions.width,
     bgDimensions.height
   )
+  const bgLayout: AdLayoutBoundingBoxes["background"] = {
+    ...baseBgLayout,
+    ...(styling?.backgroundColor ? { fillColor: styling.backgroundColor } : {}),
+    ...(styling?.useSolidBackground ? { useSolidBackground: true } : {})
+  }
 
   // 2. Logo Placement (Optional)
   let logoRect: (Rect & { aspectRatio: number }) | undefined
   let logoBottomY = safeMargins.top
 
-  if (input.logoImage) {
+  if (input.logoImage && styling?.showLogo !== false) {
     const rawLogoWidth = assetDimensions?.logo?.width || 200
     const rawLogoHeight = assetDimensions?.logo?.height || 60
     const logoAspect = rawLogoWidth / rawLogoHeight
@@ -202,146 +311,167 @@ export function calculateAdLayout(
       height: fittedLogo.height,
       aspectRatio: logoAspect
     }
-    logoBottomY = logoRect.y + logoRect.height + 24
+    logoBottomY = logoRect.y + logoRect.height + scaleGap(24, spacingMult)
   }
 
   // 3. Typography & Badges Styling Hints
-  const textColorHex = input.styling?.textColor === "dark" ? "#1A1A1A" : "#FFFFFF"
-  const secondaryTextColorHex =
-    input.styling?.textColor === "dark" ? "#4A4A4A" : "rgba(255, 255, 255, 0.88)"
-  const accentColorHex = input.styling?.accentColor || "#FF4500"
+  const textColorHex = styling?.customTextColor
+    ? styling.customTextColor
+    : styling?.textColor === "dark"
+      ? "#1A1A1A"
+      : "#FFFFFF"
+  const secondaryTextColorHex = styling?.customTextColor
+    ? hexToRgba(styling.customTextColor, 0.88)
+    : styling?.textColor === "dark"
+      ? "#4A4A4A"
+      : "rgba(255, 255, 255, 0.88)"
+  const accentColorHex = styling?.accentColor || "#FF4500"
+  const ctaTextColorHex = styling?.ctaTextColor || "#FFFFFF"
+  const customScrimColor =
+    styling?.primaryColor && styling.primaryColor.toLowerCase() !== "#000000"
+      ? styling.primaryColor
+      : undefined
+  const customOverlayOpacity = styling?.overlayOpacity
 
   // Compute Layout by Format
   let elements: AdLayoutBoundingBoxes
 
   switch (input.format) {
     case "landscape": {
-      // Landscape: Split Screen (Left side copy, Right side product)
+      // Landscape: Split Screen (Copy left by default, or flipped when textPlacement === "right")
       const leftColWidth = Math.round(contentWidth * 0.52)
-      const rightColWidth = contentWidth - leftColWidth - 30
-      const rightColX = safeMargins.left + leftColWidth + 30
+      const colGap = 30
+      const rightColWidth = contentWidth - leftColWidth - colGap
+      const isRightCopy = styling?.textPlacement === "right"
+      const textColX = isRightCopy
+        ? safeMargins.left + rightColWidth + colGap
+        : safeMargins.left
+      const productColX = isRightCopy
+        ? safeMargins.left
+        : safeMargins.left + leftColWidth + colGap
+      const landscapeAlign: "left" | "center" | "right" =
+        styling?.textAlign || (isRightCopy ? "right" : "left")
 
-      // Product in Right Column
+      if (logoRect) {
+        logoRect.x = alignRectX(textColX, leftColWidth, logoRect.width, landscapeAlign)
+      }
+
+      // Product in opposite column
       const rawProductW = assetDimensions?.product?.width || 800
       const rawProductH = assetDimensions?.product?.height || 800
-      const productAspect = rawProductW / rawProductH
       const rightColBox = {
-        x: rightColX,
+        x: productColX,
         y: safeMargins.top,
         width: rightColWidth,
         height: contentHeight - 20
       }
-      const fittedProduct = fitWithinBox(
+      const fittedProductRect = fitAndPlaceProduct(
+        styling?.productPlacement,
         rawProductW,
         rawProductH,
-        rightColBox.width,
-        rightColBox.height
-      )
-
-      const productPos = calculateProductPlacement(
-        input.styling?.productPlacement,
-        fittedProduct,
         rightColBox,
-        "landscape"
+        "landscape",
+        productScale
       )
-
-      const productRect = {
-        x: productPos.x,
-        y: productPos.y,
-        width: fittedProduct.width,
-        height: fittedProduct.height,
-        aspectRatio: productAspect
+      const productRect: AdLayoutBoundingBoxes["product"] = {
+        ...fittedProductRect,
+        ...(hasProductImage ? {} : { visible: false })
       }
 
-      // Left Column Text Stack
+      // Copy Column Text Stack
       let currentY = logoRect ? logoBottomY : safeMargins.top + 10
 
       const headlineLayout: TextRegionLayout = {
-        x: safeMargins.left,
+        x: textColX,
         y: currentY,
         width: leftColWidth,
         height: 105,
-        fontSize: 44,
+        fontSize: resolveFontSize(44, fontScale),
         lineHeight: 1.2,
         maxLines: 2,
-        align: "left",
+        align: landscapeAlign,
         color: textColorHex
       }
-      currentY += headlineLayout.height + 12
+      currentY += headlineLayout.height + scaleGap(12, spacingMult)
 
       const primaryTextLayout: TextRegionLayout = {
-        x: safeMargins.left,
+        x: textColX,
         y: currentY,
         width: leftColWidth,
         height: 75,
-        fontSize: 22,
+        fontSize: resolveFontSize(22, fontScale),
         lineHeight: 1.35,
         maxLines: 3,
-        align: "left",
+        align: landscapeAlign,
         color: secondaryTextColorHex
       }
-      currentY += primaryTextLayout.height + 12
+      currentY += primaryTextLayout.height + scaleGap(12, spacingMult)
 
       // Optional Description
       let descriptionLayout: TextRegionLayout | undefined
-      if (input.description) {
+      if (includeDescription) {
         descriptionLayout = {
-          x: safeMargins.left,
+          x: textColX,
           y: currentY,
           width: leftColWidth,
           height: 52,
-          fontSize: 18,
+          fontSize: resolveFontSize(18, fontScale),
           lineHeight: 1.3,
           maxLines: 2,
-          align: "left",
+          align: landscapeAlign,
           color: secondaryTextColorHex
         }
-        currentY += descriptionLayout.height + 14
+        currentY += descriptionLayout.height + scaleGap(14, spacingMult)
       }
 
       // Optional Badge
       let badgeRect: AdLayoutBoundingBoxes["badge"]
-      if (input.price || input.offer) {
-        const badgeText = [input.price, input.offer].filter(Boolean).join(" • ")
-        const badgeWidth = Math.min(leftColWidth, Math.max(160, badgeText.length * 12 + 32))
+      if (resolvedBadgeText) {
+        const badgeWidth = Math.min(leftColWidth, Math.max(160, resolvedBadgeText.length * 12 + 32))
         badgeRect = {
-          x: safeMargins.left,
+          x: alignRectX(textColX, leftColWidth, badgeWidth, landscapeAlign),
           y: currentY,
           width: badgeWidth,
           height: 38,
-          text: badgeText,
-          fontSize: 18,
+          text: resolvedBadgeText,
+          fontSize: resolveFontSize(18, fontScale),
           backgroundColor: accentColorHex,
-          textColor: "#FFFFFF",
+          textColor: ctaTextColorHex,
           borderRadius: 8
         }
-        currentY += badgeRect.height + 16
+        currentY += badgeRect.height + scaleGap(16, spacingMult)
       }
 
       // CTA Button
       const ctaWidth = Math.min(260, leftColWidth)
       const ctaButtonRect = {
-        x: safeMargins.left,
-        y: Math.max(currentY, canvasHeight - safeMargins.bottom - 54),
+        x: alignRectX(textColX, leftColWidth, ctaWidth, landscapeAlign),
+        y: Math.min(
+          canvasHeight - safeMargins.bottom - 50,
+          Math.max(currentY, canvasHeight - safeMargins.bottom - 54)
+        ),
         width: ctaWidth,
         height: 50,
         text: input.callToAction,
-        fontSize: 20,
+        fontSize: resolveFontSize(20, fontScale),
         backgroundColor: accentColorHex,
-        textColor: "#FFFFFF",
+        textColor: ctaTextColorHex,
         borderRadius: 25
       }
 
+      const scrimWidth = Math.round(canvasWidth * 0.65)
       elements = {
         canvas: { width: canvasWidth, height: canvasHeight },
         safeMargins,
         background: bgLayout,
         scrim: {
-          x: 0,
+          x: isRightCopy ? canvasWidth - scrimWidth : 0,
           y: 0,
-          width: Math.round(canvasWidth * 0.65),
+          width: scrimWidth,
           height: canvasHeight,
-          direction: "left-to-right"
+          direction: isRightCopy ? "right-to-left" : "left-to-right",
+          ...(customScrimColor ? { color: customScrimColor } : {}),
+          ...(customOverlayOpacity !== undefined ? { opacity: customOverlayOpacity } : {})
         },
         product: productRect,
         logo: logoRect,
@@ -356,126 +486,155 @@ export function calculateAdLayout(
 
     case "story": {
       // Story: Vertical Stack with strict Top/Bottom Safe Zones
+      const storyAlign: "left" | "center" | "right" =
+        styling?.textAlign ||
+        (styling?.textPlacement === "left"
+          ? "left"
+          : styling?.textPlacement === "right"
+            ? "right"
+            : "center")
+      const isStoryTopStack = styling?.textPlacement === "top"
+
       let currentTopY = safeMargins.top
       if (logoRect) {
-        logoRect.x = safeMargins.left + Math.round((contentWidth - logoRect.width) / 2)
+        logoRect.x = alignRectX(safeMargins.left, contentWidth, logoRect.width, storyAlign)
         logoRect.y = safeMargins.top
-        currentTopY = logoRect.y + logoRect.height + 20
+        currentTopY = logoRect.y + logoRect.height + scaleGap(20, spacingMult)
       }
 
-      // Headline at top
       const headlineLayout: TextRegionLayout = {
         x: safeMargins.left,
         y: currentTopY,
         width: contentWidth,
         height: 140,
-        fontSize: 54,
+        fontSize: resolveFontSize(54, fontScale),
         lineHeight: 1.25,
         maxLines: 3,
-        align: "center",
+        align: storyAlign,
         color: textColorHex
       }
 
-      // Bottom Section: CTA, Badge, Description, Primary Copy
       const ctaHeight = 64
       const ctaY = canvasHeight - safeMargins.bottom - ctaHeight
       const ctaWidth = Math.min(340, contentWidth)
       const ctaButtonRect = {
-        x: safeMargins.left + Math.round((contentWidth - ctaWidth) / 2),
+        x: alignRectX(safeMargins.left, contentWidth, ctaWidth, storyAlign),
         y: ctaY,
         width: ctaWidth,
         height: ctaHeight,
         text: input.callToAction,
-        fontSize: 24,
+        fontSize: resolveFontSize(24, fontScale),
         backgroundColor: accentColorHex,
-        textColor: "#FFFFFF",
+        textColor: ctaTextColorHex,
         borderRadius: 32
       }
 
-      let bottomAnchorY = ctaY - 20
+      let bottomAnchorY = ctaY - scaleGap(20, spacingMult)
       let badgeRect: AdLayoutBoundingBoxes["badge"]
-      if (input.price || input.offer) {
-        const badgeText = [input.price, input.offer].filter(Boolean).join(" • ")
-        const badgeWidth = Math.min(contentWidth, Math.max(200, badgeText.length * 14 + 40))
+      if (resolvedBadgeText) {
+        const badgeWidth = Math.min(contentWidth, Math.max(200, resolvedBadgeText.length * 14 + 40))
         badgeRect = {
-          x: safeMargins.left + Math.round((contentWidth - badgeWidth) / 2),
+          x: alignRectX(safeMargins.left, contentWidth, badgeWidth, storyAlign),
           y: bottomAnchorY - 44,
           width: badgeWidth,
           height: 44,
-          text: badgeText,
-          fontSize: 20,
+          text: resolvedBadgeText,
+          fontSize: resolveFontSize(20, fontScale),
           backgroundColor: accentColorHex,
-          textColor: "#FFFFFF",
+          textColor: ctaTextColorHex,
           borderRadius: 10
         }
-        bottomAnchorY = badgeRect.y - 18
+        bottomAnchorY = badgeRect.y - scaleGap(18, spacingMult)
       }
 
-      // Optional Description
       let descriptionLayout: TextRegionLayout | undefined
-      if (input.description) {
-        const descHeight = 65
-        descriptionLayout = {
+      let primaryTextLayout: TextRegionLayout
+      let availableProductTop: number
+      let availableProductBottom: number
+
+      if (isStoryTopStack) {
+        let topStackY = headlineLayout.y + headlineLayout.height + scaleGap(14, spacingMult)
+        primaryTextLayout = {
           x: safeMargins.left,
-          y: bottomAnchorY - descHeight,
+          y: topStackY,
           width: contentWidth,
-          height: descHeight,
-          fontSize: 20,
-          lineHeight: 1.3,
-          maxLines: 2,
-          align: "center",
+          height: 85,
+          fontSize: resolveFontSize(26, fontScale),
+          lineHeight: 1.35,
+          maxLines: 3,
+          align: storyAlign,
           color: secondaryTextColorHex
         }
-        bottomAnchorY = descriptionLayout.y - 16
+        topStackY = primaryTextLayout.y + primaryTextLayout.height + scaleGap(14, spacingMult)
+        if (includeDescription) {
+          descriptionLayout = {
+            x: safeMargins.left,
+            y: topStackY,
+            width: contentWidth,
+            height: 65,
+            fontSize: resolveFontSize(20, fontScale),
+            lineHeight: 1.3,
+            maxLines: 2,
+            align: storyAlign,
+            color: secondaryTextColorHex
+          }
+          topStackY = descriptionLayout.y + descriptionLayout.height
+        }
+        availableProductTop = topStackY + scaleGap(20, spacingMult)
+        availableProductBottom = bottomAnchorY - scaleGap(10, spacingMult)
+      } else {
+        if (includeDescription) {
+          const descHeight = 65
+          descriptionLayout = {
+            x: safeMargins.left,
+            y: bottomAnchorY - descHeight,
+            width: contentWidth,
+            height: descHeight,
+            fontSize: resolveFontSize(20, fontScale),
+            lineHeight: 1.3,
+            maxLines: 2,
+            align: storyAlign,
+            color: secondaryTextColorHex
+          }
+          bottomAnchorY = descriptionLayout.y - scaleGap(16, spacingMult)
+        }
+
+        const primaryTextHeight = 85
+        primaryTextLayout = {
+          x: safeMargins.left,
+          y: bottomAnchorY - primaryTextHeight,
+          width: contentWidth,
+          height: primaryTextHeight,
+          fontSize: resolveFontSize(26, fontScale),
+          lineHeight: 1.35,
+          maxLines: 3,
+          align: storyAlign,
+          color: secondaryTextColorHex
+        }
+        availableProductTop = headlineLayout.y + headlineLayout.height + scaleGap(25, spacingMult)
+        availableProductBottom = primaryTextLayout.y - scaleGap(25, spacingMult)
       }
 
-      const primaryTextHeight = 85
-      const primaryTextLayout: TextRegionLayout = {
-        x: safeMargins.left,
-        y: bottomAnchorY - primaryTextHeight,
-        width: contentWidth,
-        height: primaryTextHeight,
-        fontSize: 26,
-        lineHeight: 1.35,
-        maxLines: 3,
-        align: "center",
-        color: secondaryTextColorHex
-      }
-
-      // Product in Middle
-      const availableProductTop = headlineLayout.y + headlineLayout.height + 25
-      const availableProductBottom = primaryTextLayout.y - 25
       const availableProductHeight = Math.max(200, availableProductBottom - availableProductTop)
-
       const rawProductW = assetDimensions?.product?.width || 800
       const rawProductH = assetDimensions?.product?.height || 800
-      const productAspect = rawProductW / rawProductH
       const storyProductBox = {
         x: safeMargins.left,
         y: availableProductTop,
         width: contentWidth,
         height: availableProductHeight
       }
-      const fittedProduct = fitWithinBox(
+      const fittedProductRect = fitAndPlaceProduct(
+        styling?.productPlacement,
         rawProductW,
         rawProductH,
-        storyProductBox.width,
-        storyProductBox.height
-      )
-
-      const productPos = calculateProductPlacement(
-        input.styling?.productPlacement,
-        fittedProduct,
         storyProductBox,
-        "story"
+        "story",
+        productScale
       )
-
-      const productRect = {
-        x: productPos.x,
-        y: productPos.y,
-        width: fittedProduct.width,
-        height: fittedProduct.height,
-        aspectRatio: productAspect
+      const productRect: AdLayoutBoundingBoxes["product"] = {
+        ...fittedProductRect,
+        ...(hasProductImage ? {} : { visible: false })
       }
 
       elements = {
@@ -484,10 +643,12 @@ export function calculateAdLayout(
         background: bgLayout,
         scrim: {
           x: 0,
-          y: Math.round(canvasHeight * 0.45),
+          y: isStoryTopStack ? 0 : Math.round(canvasHeight * 0.45),
           width: canvasWidth,
           height: Math.round(canvasHeight * 0.55),
-          direction: "bottom-to-top"
+          direction: isStoryTopStack ? "top-to-bottom" : "bottom-to-top",
+          ...(customScrimColor ? { color: customScrimColor } : {}),
+          ...(customOverlayOpacity !== undefined ? { opacity: customOverlayOpacity } : {})
         },
         product: productRect,
         logo: logoRect,
@@ -504,14 +665,27 @@ export function calculateAdLayout(
     case "square":
     default: {
       // Square (1080x1080) and Portrait (1080x1350): Stacked Layout
+      const placement = styling?.textPlacement
+      const isTopCopy = placement === "top"
+      const stackAlign: "left" | "center" | "right" =
+        styling?.textAlign ||
+        (placement === "center"
+          ? "center"
+          : placement === "right"
+            ? "right"
+            : "left")
+
       let currentTopY = safeMargins.top
       if (logoRect) {
-        logoRect.x = safeMargins.left
+        logoRect.x = alignRectX(safeMargins.left, contentWidth, logoRect.width, stackAlign)
         logoRect.y = safeMargins.top
         currentTopY = logoBottomY
       }
 
-      const headlineFontSize = input.format === "portrait" ? 52 : 48
+      const headlineFontSize = resolveFontSize(
+        input.format === "portrait" ? 52 : 48,
+        fontScale
+      )
       const headlineLayout: TextRegionLayout = {
         x: safeMargins.left,
         y: currentTopY,
@@ -520,7 +694,7 @@ export function calculateAdLayout(
         fontSize: headlineFontSize,
         lineHeight: 1.25,
         maxLines: 2,
-        align: "left",
+        align: stackAlign,
         color: textColorHex
       }
 
@@ -528,104 +702,146 @@ export function calculateAdLayout(
       const ctaHeight = 58
       const ctaWidth = Math.min(300, Math.round(contentWidth * 0.5))
       const ctaY = canvasHeight - safeMargins.bottom - ctaHeight
-      const ctaButtonRect = {
-        x: canvasWidth - safeMargins.right - ctaWidth,
-        y: ctaY,
-        width: ctaWidth,
-        height: ctaHeight,
-        text: input.callToAction,
-        fontSize: 22,
-        backgroundColor: accentColorHex,
-        textColor: "#FFFFFF",
-        borderRadius: 29
-      }
 
       let badgeRect: AdLayoutBoundingBoxes["badge"]
-      if (input.price || input.offer) {
-        const badgeText = [input.price, input.offer].filter(Boolean).join(" • ")
+      if (resolvedBadgeText) {
         const badgeWidth = Math.min(
           contentWidth - ctaWidth - 20,
-          Math.max(160, badgeText.length * 12 + 32)
+          Math.max(160, resolvedBadgeText.length * 12 + 32)
         )
         badgeRect = {
           x: safeMargins.left,
           y: ctaY + 8,
           width: badgeWidth,
           height: 42,
-          text: badgeText,
-          fontSize: 19,
+          text: resolvedBadgeText,
+          fontSize: resolveFontSize(19, fontScale),
           backgroundColor: accentColorHex,
-          textColor: "#FFFFFF",
+          textColor: ctaTextColorHex,
           borderRadius: 8
         }
       }
 
-      // Bottom copy stack
-      let bottomStackTopY = ctaY - 16
+      const defaultCtaX = canvasWidth - safeMargins.right - ctaWidth
+      const effectiveCtaAlign =
+        styling?.textAlign ||
+        (placement === "center" || placement === "left" || placement === "right"
+          ? stackAlign
+          : undefined)
+      const ctaX =
+        !badgeRect && effectiveCtaAlign
+          ? alignRectX(safeMargins.left, contentWidth, ctaWidth, effectiveCtaAlign)
+          : defaultCtaX
+      const ctaButtonRect = {
+        x: ctaX,
+        y: ctaY,
+        width: ctaWidth,
+        height: ctaHeight,
+        text: input.callToAction,
+        fontSize: resolveFontSize(22, fontScale),
+        backgroundColor: accentColorHex,
+        textColor: ctaTextColorHex,
+        borderRadius: 29
+      }
+
       let descriptionLayout: TextRegionLayout | undefined
-      if (input.description) {
-        const descHeight = input.format === "portrait" ? 52 : 46
-        descriptionLayout = {
+      let primaryTextLayout: TextRegionLayout
+      let availableProductTop: number
+      let availableProductBottom: number
+
+      if (isTopCopy) {
+        let topY = headlineLayout.y + headlineLayout.height + scaleGap(10, spacingMult)
+        const primaryTextHeight = input.format === "portrait" ? 76 : 72
+        primaryTextLayout = {
           x: safeMargins.left,
-          y: bottomStackTopY - descHeight,
+          y: topY,
           width: contentWidth,
-          height: descHeight,
-          fontSize: input.format === "portrait" ? 18 : 17,
-          lineHeight: 1.3,
+          height: primaryTextHeight,
+          fontSize: resolveFontSize(24, fontScale),
+          lineHeight: 1.35,
           maxLines: 2,
-          align: "left",
+          align: stackAlign,
           color: secondaryTextColorHex
         }
-        bottomStackTopY = descriptionLayout.y - 12
+        topY = primaryTextLayout.y + primaryTextLayout.height + scaleGap(10, spacingMult)
+        if (includeDescription) {
+          const descHeight = input.format === "portrait" ? 52 : 46
+          descriptionLayout = {
+            x: safeMargins.left,
+            y: topY,
+            width: contentWidth,
+            height: descHeight,
+            fontSize: resolveFontSize(
+              input.format === "portrait" ? 18 : 17,
+              fontScale
+            ),
+            lineHeight: 1.3,
+            maxLines: 2,
+            align: stackAlign,
+            color: secondaryTextColorHex
+          }
+          topY = descriptionLayout.y + descriptionLayout.height
+        }
+        availableProductTop = topY + scaleGap(16, spacingMult)
+        availableProductBottom = ctaY - scaleGap(16, spacingMult)
+      } else {
+        let bottomStackTopY = ctaY - scaleGap(16, spacingMult)
+        if (includeDescription) {
+          const descHeight = input.format === "portrait" ? 52 : 46
+          descriptionLayout = {
+            x: safeMargins.left,
+            y: bottomStackTopY - descHeight,
+            width: contentWidth,
+            height: descHeight,
+            fontSize: resolveFontSize(
+              input.format === "portrait" ? 18 : 17,
+              fontScale
+            ),
+            lineHeight: 1.3,
+            maxLines: 2,
+            align: stackAlign,
+            color: secondaryTextColorHex
+          }
+          bottomStackTopY = descriptionLayout.y - scaleGap(12, spacingMult)
+        }
+
+        const primaryTextHeight = input.format === "portrait" ? 76 : 72
+        primaryTextLayout = {
+          x: safeMargins.left,
+          y: bottomStackTopY - primaryTextHeight,
+          width: contentWidth,
+          height: primaryTextHeight,
+          fontSize: resolveFontSize(24, fontScale),
+          lineHeight: 1.35,
+          maxLines: 2,
+          align: stackAlign,
+          color: secondaryTextColorHex
+        }
+
+        availableProductTop = headlineLayout.y + headlineLayout.height + scaleGap(20, spacingMult)
+        availableProductBottom = primaryTextLayout.y - scaleGap(20, spacingMult)
       }
 
-      const primaryTextHeight = input.format === "portrait" ? 76 : 72
-      const primaryTextLayout: TextRegionLayout = {
-        x: safeMargins.left,
-        y: bottomStackTopY - primaryTextHeight,
-        width: contentWidth,
-        height: primaryTextHeight,
-        fontSize: 24,
-        lineHeight: 1.35,
-        maxLines: 2,
-        align: "left",
-        color: secondaryTextColorHex
-      }
-
-      // Product in Middle
-      const availableProductTop = headlineLayout.y + headlineLayout.height + 20
-      const availableProductBottom = primaryTextLayout.y - 20
       const availableProductHeight = Math.max(200, availableProductBottom - availableProductTop)
-
       const rawProductW = assetDimensions?.product?.width || 800
       const rawProductH = assetDimensions?.product?.height || 800
-      const productAspect = rawProductW / rawProductH
       const middleProductBox = {
         x: safeMargins.left,
         y: availableProductTop,
         width: contentWidth,
         height: availableProductHeight
       }
-      const fittedProduct = fitWithinBox(
+      const fittedProductRect = fitAndPlaceProduct(
+        styling?.productPlacement,
         rawProductW,
         rawProductH,
-        middleProductBox.width,
-        middleProductBox.height
-      )
-
-      const productPos = calculateProductPlacement(
-        input.styling?.productPlacement,
-        fittedProduct,
         middleProductBox,
-        input.format
+        input.format,
+        productScale
       )
-
-      const productRect = {
-        x: productPos.x,
-        y: productPos.y,
-        width: fittedProduct.width,
-        height: fittedProduct.height,
-        aspectRatio: productAspect
+      const productRect: AdLayoutBoundingBoxes["product"] = {
+        ...fittedProductRect,
+        ...(hasProductImage ? {} : { visible: false })
       }
 
       elements = {
@@ -634,10 +850,12 @@ export function calculateAdLayout(
         background: bgLayout,
         scrim: {
           x: 0,
-          y: Math.round(canvasHeight * 0.5),
+          y: isTopCopy ? 0 : Math.round(canvasHeight * 0.5),
           width: canvasWidth,
           height: Math.round(canvasHeight * 0.5),
-          direction: "bottom-to-top"
+          direction: isTopCopy ? "top-to-bottom" : "bottom-to-top",
+          ...(customScrimColor ? { color: customScrimColor } : {}),
+          ...(customOverlayOpacity !== undefined ? { opacity: customOverlayOpacity } : {})
         },
         product: productRect,
         logo: logoRect,

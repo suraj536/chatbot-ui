@@ -918,7 +918,13 @@ describe("useAdStudio Hook & Validation Utilities", () => {
             copy: mockCopy,
             platform: "instagram",
             format: { name: "square", label: "Square", width: 1080, height: 1080, aspectRatio: "1:1" },
-            metadata: { model: "gemini-1.5-pro", generatedAt: "2026-11-25T12:00:00Z", productName: "Aura" }
+            metadata: {
+              provider: "cloudflare",
+              model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+              source: "ai",
+              generatedAt: "2026-11-25T12:00:00Z",
+              productName: "Aura"
+            }
           }
         })
       }) as any
@@ -930,6 +936,13 @@ describe("useAdStudio Hook & Validation Utilities", () => {
 
       expect(success).toBe(true)
       expect(result.current.currentStep).toBe(2)
+      expect(result.current.copyProvider).toBe("cloudflare")
+      expect(result.current.copyModel).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+      expect(result.current.generatedCopyMeta).toEqual({
+        provider: "cloudflare",
+        model: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+        source: "ai"
+      })
       expect(result.current.generatedCopy).toEqual(mockCopy)
       expect(result.current.editableCopy.headline).toBe(mockCopy.headline)
       expect(result.current.editableCopy.primaryText).toBe(mockCopy.primaryText)
@@ -940,12 +953,299 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(result.current.copyGenerationError).toBeNull()
       expect(result.current.isCopyStale).toBe(false)
 
-      // Verify payload sent
+      // Verify payload sent includes Cloudflare default provider and copy model
       expect(global.fetch).toHaveBeenCalledWith("/api/adcraft/generate-copy", expect.objectContaining({
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        body: expect.stringContaining('"provider":"cloudflare"')
+      }))
+      expect(global.fetch).toHaveBeenCalledWith("/api/adcraft/generate-copy", expect.objectContaining({
+        body: expect.stringContaining('"model":"@cf/meta/llama-3.3-70b-instruct-fp8-fast"')
+      }))
+      expect(global.fetch).toHaveBeenCalledWith("/api/adcraft/generate-copy", expect.objectContaining({
         body: expect.stringContaining('"productName":"Aura Noise-Cancelling Headphones"')
       }))
+    })
+
+    it("manages Studio copy model selection, preserves selected model on API failure without silent fallback, and resets to default", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio(
+          {
+            config: {
+              ...initialStudioConfig,
+              productName: "Aura Noise-Cancelling Headphones",
+              productDescription: "Studio-grade wireless headphones with adaptive ANC."
+            }
+          },
+          { defaultCopyModel: "gemini-3.5-flash-lite" }
+        )
+      )
+
+      expect(result.current.copyModel).toBe("gemini-3.5-flash-lite")
+
+      act(() => {
+        result.current.handleCopyModelChange("gemini-2.5-flash")
+      })
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
+
+      // Unsupported model update is ignored safely
+      act(() => {
+        result.current.handleCopyModelChange("gemini-2.0-flash" as any)
+      })
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
+
+      // Failed generation preserves chosen model (never silently switches models)
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        json: async () => ({
+          code: "MODEL_NOT_AVAILABLE",
+          message: "Selected Gemini model 'gemini-2.5-flash' is unavailable or not enabled for your API project."
+        })
+      }) as any
+
+      let success = true
+      await act(async () => {
+        success = await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(success).toBe(false)
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
+      expect(result.current.copyGenerationError).toContain("gemini-2.5-flash")
+      const sentBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)
+      expect(sentBody.model).toBe("gemini-2.5-flash")
+
+      act(() => {
+        result.current.reset()
+      })
+      expect(result.current.copyModel).toBe("gemini-3.5-flash-lite")
+    })
+
+    it("captures sanitized error code and X-Request-Id without exposing secrets and clears details on recovery or model change", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio(
+          {
+            config: {
+              ...initialStudioConfig,
+              productName: "Aura Noise-Cancelling Headphones",
+              productDescription: "Studio-grade wireless headphones with adaptive ANC."
+            }
+          },
+          { defaultCopyModel: "gemini-3.8-flash" }
+        )
+      )
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        headers: new Headers({ "X-Request-Id": "req-live-503-xyz" }),
+        json: async () => ({
+          code: "UPSTREAM_SERVICE_UNAVAILABLE",
+          message:
+            "Google Gemini service is temporarily unavailable. Please try again shortly."
+        })
+      }) as any
+
+      let success = true
+      await act(async () => {
+        success = await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(success).toBe(false)
+      expect(result.current.copyModel).toBe("gemini-3.8-flash")
+      expect(result.current.copyGenerationError).toBe(
+        "Google Gemini service is temporarily unavailable. Please try again shortly."
+      )
+      expect(result.current.copyGenerationErrorDetails).toEqual({
+        message:
+          "Google Gemini service is temporarily unavailable. Please try again shortly.",
+        code: "UPSTREAM_SERVICE_UNAVAILABLE",
+        requestId: "req-live-503-xyz",
+        status: 502,
+        provider: "gemini"
+      })
+
+      // Changing selected model clears error details cleanly
+      act(() => {
+        result.current.handleCopyModelChange("gemini-3.5-flash-lite")
+      })
+      expect(result.current.copyGenerationError).toBeNull()
+      expect(result.current.copyGenerationErrorDetails).toBeNull()
+
+      // Rejects/sanitizes unsafe raw HTML, URLs, API keys, or malformed tokens
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        headers: new Headers({
+          "X-Request-Id": "<script>bad</script> https://bad.local"
+        }),
+        json: async () => ({
+          code: "BAD TOKEN WITH SPACES",
+          message:
+            "<b>Upstream</b> error at https://generativelanguage.googleapis.com?key=AIzaSyLeakyKey123456"
+        })
+      }) as any
+
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(result.current.copyGenerationError).not.toContain("<script>")
+      expect(result.current.copyGenerationError).not.toContain("<b>")
+      expect(result.current.copyGenerationError).not.toContain("AIzaSyLeakyKey123456")
+      expect(result.current.copyGenerationError).not.toContain("generativelanguage")
+      expect(result.current.copyGenerationErrorDetails?.code).toBeUndefined()
+      expect(result.current.copyGenerationErrorDetails?.requestId).toBeUndefined()
+    })
+
+    it("defaults Studio copy provider to Cloudflare Workers AI and supports explicit provider switching without losing Step 1 state", () => {
+      const { result } = renderHook(() =>
+        useAdStudio({
+          config: {
+            ...initialStudioConfig,
+            productName: "Aura Noise-Cancelling Headphones",
+            productDescription: "Studio-grade wireless headphones with adaptive ANC."
+          },
+          productImage: {
+            ...initialAsset,
+            dataUrl: "data:image/png;base64,ZmFrZQ==",
+            name: "aura.png"
+          }
+        })
+      )
+
+      expect(result.current.copyProvider).toBe("cloudflare")
+      expect(result.current.copyModel).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+
+      act(() => {
+        result.current.handleCopyProviderChange("gemini")
+      })
+      expect(result.current.copyProvider).toBe("gemini")
+      expect(result.current.copyModel).toBe("gemini-3.8-flash")
+      expect(result.current.config.productName).toBe("Aura Noise-Cancelling Headphones")
+      expect(result.current.productImage.name).toBe("aura.png")
+
+      act(() => {
+        result.current.handleCopyProviderChange("template")
+      })
+      expect(result.current.copyProvider).toBe("template")
+      expect(result.current.copyModel).toBe("adcraft-deterministic-template-v1")
+
+      act(() => {
+        result.current.handleCopyProviderChange("anthropic" as any)
+      })
+      expect(result.current.copyProvider).toBe("template")
+
+      act(() => {
+        result.current.reset()
+      })
+      expect(result.current.copyProvider).toBe("cloudflare")
+      expect(result.current.copyModel).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+      expect(result.current.generatedCopyMeta).toBeNull()
+    })
+
+    it("supports explicit recovery override to Google Gemini backup or non-AI Template draft after Cloudflare failure without silent failover", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio({
+          config: {
+            ...initialStudioConfig,
+            productName: "Aura Noise-Cancelling Headphones",
+            productDescription: "Studio-grade wireless headphones with adaptive ANC."
+          }
+        })
+      )
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        headers: new Headers({ "X-Request-Id": "req-cf-503-01" }),
+        json: async () => ({
+          code: "UPSTREAM_SERVICE_UNAVAILABLE",
+          message: "Cloudflare Workers AI service is temporarily unavailable. Please try again shortly or switch to Google Gemini backup."
+        })
+      }) as any
+
+      let failedOk = true
+      await act(async () => {
+        failedOk = await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(failedOk).toBe(false)
+      expect(result.current.copyProvider).toBe("cloudflare")
+      expect(result.current.copyGenerationErrorDetails?.provider).toBe("cloudflare")
+      expect(result.current.copyGenerationErrorDetails?.requestId).toBe("req-cf-503-01")
+
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              copy: mockCopy,
+              platform: "instagram",
+              format: { name: "square", label: "Square", width: 1080, height: 1080, aspectRatio: "1:1" },
+              metadata: {
+                provider: "gemini",
+                model: "gemini-3.8-flash",
+                source: "ai",
+                generatedAt: "2026-11-27T12:00:00Z",
+                productName: "Aura"
+              }
+            }
+          })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              copy: mockCopy,
+              platform: "instagram",
+              format: { name: "square", label: "Square", width: 1080, height: 1080, aspectRatio: "1:1" },
+              metadata: {
+                provider: "template",
+                model: "adcraft-deterministic-template-v1",
+                source: "template",
+                generatedAt: "2026-11-27T12:01:00Z",
+                productName: "Aura"
+              }
+            }
+          })
+        }) as any
+
+      let backupOk = false
+      await act(async () => {
+        backupOk = await result.current.handleGenerateCopy("ws-123", {
+          provider: "gemini"
+        })
+      })
+
+      expect(backupOk).toBe(true)
+      expect(result.current.copyProvider).toBe("gemini")
+      expect(result.current.generatedCopyMeta).toEqual({
+        provider: "gemini",
+        model: "gemini-3.8-flash",
+        source: "ai"
+      })
+
+      let templateOk = false
+      await act(async () => {
+        templateOk = await result.current.handleGenerateCopy("ws-123", {
+          provider: "template",
+          model: "adcraft-deterministic-template-v1"
+        })
+      })
+
+      expect(templateOk).toBe(true)
+      expect(result.current.copyProvider).toBe("template")
+      expect(result.current.generatedCopyMeta).toEqual({
+        provider: "template",
+        model: "adcraft-deterministic-template-v1",
+        source: "template"
+      })
     })
 
     it("handles API error response prioritizing data.message", async () => {
@@ -1730,24 +2030,45 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       onNextStep: jest.fn()
     }
 
-    it("renders 'Ready to Generate' state with parameter summary and trigger button", () => {
+    it("renders 'Ready to Generate' state with Cloudflare primary default, provider cards, and trigger button", () => {
       const { getByText } = render(React.createElement(AdStudioCopyStep, defaultProps))
 
       expect(getByText("Generate AI Advertising Copy")).toBeTruthy()
       expect(getByText("Aura Noise-Cancelling Headphones")).toBeTruthy()
-      expect(getByText("Generate Ad Copy with Gemini")).toBeTruthy()
+      expect(getByText("Generate Ad Copy with Cloudflare AI")).toBeTruthy()
+      expect(getByText("Cloudflare Workers AI")).toBeTruthy()
+      expect(getByText("Primary")).toBeTruthy()
+      expect(getByText("Google Gemini")).toBeTruthy()
+      expect(getByText("Backup")).toBeTruthy()
+      expect(getByText("Deterministic Template")).toBeTruthy()
+      expect(getByText("Non-AI")).toBeTruthy()
     })
 
-    it("renders loading spinner card when isGeneratingCopy is true", () => {
-      const { getByText } = render(
+    it("renders loading spinner cards accurately for Cloudflare default and Gemini backup", () => {
+      const { getByText, rerender } = render(
         React.createElement(AdStudioCopyStep, {
           ...defaultProps,
           isGeneratingCopy: true
         })
       )
 
+      expect(getByText("Crafting Advertising Copy with Cloudflare AI")).toBeTruthy()
+      expect(
+        getByText(/This usually takes a few seconds via Cloudflare Workers AI/)
+      ).toBeTruthy()
+
+      rerender(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          isGeneratingCopy: true
+        })
+      )
+
       expect(getByText("Crafting Advertising Copy with Gemini")).toBeTruthy()
-      expect(getByText(/This usually takes 2–5 seconds/)).toBeTruthy()
+      expect(
+        getByText(/This usually takes a few seconds, or up to 45 seconds under high Gemini demand/)
+      ).toBeTruthy()
     })
 
     it("renders review & refine card with editable inputs and alternative chips when copy is generated", () => {
@@ -1824,6 +2145,189 @@ describe("useAdStudio Hook & Validation Utilities", () => {
 
       expect(getByText("Copy Generation Error")).toBeTruthy()
       expect(getByText("Gemini API quota exceeded")).toBeTruthy()
+    })
+
+    it("renders accessible Gemini copy model selector and notifies parent on model change in both Ready and Review states", () => {
+      const onCopyModelChange = jest.fn()
+      const { getByLabelText, rerender } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          copyModel: "gemini-3.8-flash",
+          onCopyModelChange
+        })
+      )
+
+      const readySelect = getByLabelText("Gemini Copy Model") as HTMLSelectElement
+      expect(readySelect.value).toBe("gemini-3.8-flash")
+      fireEvent.change(readySelect, { target: { value: "gemini-2.5-flash" } })
+      expect(onCopyModelChange).toHaveBeenCalledWith("gemini-2.5-flash")
+
+      rerender(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          copyModel: "gemini-2.5-flash",
+          onCopyModelChange,
+          generatedCopy: mockCopy,
+          editableCopy: {
+            headline: mockCopy.headline,
+            primaryText: mockCopy.primaryText,
+            description: mockCopy.description,
+            callToAction: mockCopy.callToAction,
+            backgroundPrompt: mockCopy.backgroundPrompt
+          }
+        })
+      )
+
+      const reviewSelect = getByLabelText("Gemini Copy Model") as HTMLSelectElement
+      expect(reviewSelect.value).toBe("gemini-2.5-flash")
+      fireEvent.change(reviewSelect, { target: { value: "gemini-3.5-flash-lite" } })
+      expect(onCopyModelChange).toHaveBeenCalledWith("gemini-3.5-flash-lite")
+    })
+
+    it("surfaces sanitized error code and Request ID in Ready and Review failure banners", () => {
+      const { getByText, rerender } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          copyGenerationError:
+            "Google Gemini service is temporarily unavailable. Please try again shortly.",
+          copyGenerationErrorDetails: {
+            message:
+              "Google Gemini service is temporarily unavailable. Please try again shortly.",
+            code: "UPSTREAM_SERVICE_UNAVAILABLE",
+            requestId: "req-ui-503-abc",
+            status: 502,
+            provider: "gemini"
+          }
+        })
+      )
+
+      expect(getByText("Copy Generation Error")).toBeTruthy()
+      expect(
+        getByText("Gemini is temporarily unavailable. Please retry shortly.")
+      ).toBeTruthy()
+      expect(
+        getByText(
+          "Provider: Google Gemini. Error: UPSTREAM_SERVICE_UNAVAILABLE. Request ID: req-ui-503-abc"
+        )
+      ).toBeTruthy()
+
+      rerender(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          generatedCopy: mockCopy,
+          editableCopy: {
+            headline: mockCopy.headline,
+            primaryText: mockCopy.primaryText,
+            description: mockCopy.description,
+            callToAction: mockCopy.callToAction,
+            backgroundPrompt: mockCopy.backgroundPrompt
+          },
+          copyGenerationError:
+            "Selected Gemini model 'gemini-2.5-flash' is unavailable or not enabled for your API project.",
+          copyGenerationErrorDetails: {
+            message:
+              "Selected Gemini model 'gemini-2.5-flash' is unavailable or not enabled for your API project.",
+            code: "MODEL_NOT_AVAILABLE",
+            requestId: "req-ui-404-def",
+            status: 404,
+            provider: "gemini"
+          }
+        })
+      )
+
+      expect(getByText("Notice")).toBeTruthy()
+      expect(
+        getByText(
+          "Selected Gemini model 'gemini-2.5-flash' is unavailable or not enabled for your API project."
+        )
+      ).toBeTruthy()
+      expect(
+        getByText(
+          "Provider: Google Gemini. Error: MODEL_NOT_AVAILABLE. Request ID: req-ui-404-def"
+        )
+      ).toBeTruthy()
+    })
+
+    it("renders Cloudflare default model selector, supports provider switching, and offers explicit backup or template recovery on error", () => {
+      const onCopyProviderChange = jest.fn()
+      const onCopyModelChange = jest.fn()
+      const onGenerateCopy = jest.fn().mockResolvedValue(true)
+
+      const { getByLabelText, getByText } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          onCopyProviderChange,
+          onCopyModelChange,
+          onGenerateCopy,
+          copyGenerationError:
+            "Cloudflare Workers AI service is temporarily unavailable. Please try again shortly or switch to Google Gemini backup.",
+          copyGenerationErrorDetails: {
+            message:
+              "Cloudflare Workers AI service is temporarily unavailable. Please try again shortly or switch to Google Gemini backup.",
+            code: "UPSTREAM_SERVICE_UNAVAILABLE",
+            requestId: "req-cf-ui-503",
+            status: 502,
+            provider: "cloudflare"
+          }
+        })
+      )
+
+      const cfSelect = getByLabelText("Cloudflare Copy Model") as HTMLSelectElement
+      expect(cfSelect.value).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+      fireEvent.change(cfSelect, {
+        target: { value: "@cf/meta/llama-3.1-8b-instruct-fp8" }
+      })
+      expect(onCopyModelChange).toHaveBeenCalledWith(
+        "@cf/meta/llama-3.1-8b-instruct-fp8"
+      )
+
+      fireEvent.click(getByText("Google Gemini"))
+      expect(onCopyProviderChange).toHaveBeenCalledWith("gemini")
+
+      fireEvent.click(getByText("Retry Cloudflare AI"))
+      expect(onGenerateCopy).toHaveBeenCalledWith()
+
+      fireEvent.click(getByText("Use Backup: Google Gemini"))
+      expect(onGenerateCopy).toHaveBeenCalledWith({ provider: "gemini" })
+
+      fireEvent.click(getByText("Use Template Draft (Non-AI)"))
+      expect(onGenerateCopy).toHaveBeenCalledWith({
+        provider: "template",
+        model: "adcraft-deterministic-template-v1"
+      })
+    })
+
+    it("clearly attributes deterministic template drafts as Non-AI without misrepresenting them as AI-generated", () => {
+      const { getByText, queryByText } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "template",
+          copyModel: "adcraft-deterministic-template-v1",
+          generatedCopy: mockCopy,
+          generatedCopyMeta: {
+            provider: "template",
+            model: "adcraft-deterministic-template-v1",
+            source: "template"
+          },
+          editableCopy: {
+            headline: mockCopy.headline,
+            primaryText: mockCopy.primaryText,
+            description: mockCopy.description,
+            callToAction: mockCopy.callToAction,
+            backgroundPrompt: mockCopy.backgroundPrompt
+          }
+        })
+      )
+
+      expect(getByText("Template Draft (Non-AI)")).toBeTruthy()
+      expect(getByText("Template-Generated Draft (Non-AI)")).toBeTruthy()
+      expect(getByText("Deterministic Template Mode (Non-AI)")).toBeTruthy()
+      expect(queryByText("Generated with Cloudflare AI")).toBeNull()
+      expect(queryByText("Generated with Gemini")).toBeNull()
     })
   })
 })

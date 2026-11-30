@@ -1,22 +1,67 @@
-import { useState, useCallback, useRef, useEffect } from "react"
+import { useState, useCallback, useRef, useEffect, useMemo } from "react"
 import {
   AD_FORMATS,
   AD_PLATFORMS,
   AD_TONES,
+  AdCompositionInput,
+  AdCompositionStyling,
   AdFormatName,
   AdPlatform,
   AdTone,
+  AdVariation,
+  AdVariationPresetKey,
+  CopyProvider,
+  DEFAULT_COPY_PROVIDER,
   GeneratedAdCopy,
   GeneratedAdVisual,
-  SUPPORTED_STABILITY_MODELS,
-  SupportedStabilityModel
+  MAX_AD_VARIATIONS,
+  SUPPORTED_VISUAL_MODELS,
+  SUPPORTED_VISUAL_PROVIDERS,
+  SupportedCopyModel,
+  SupportedGeminiModel,
+  SupportedStabilityModel,
+  SupportedVisualModel,
+  VISUAL_MODEL_CAPABILITIES,
+  VisualProvider,
+  getCopyProviderForModel,
+  getDefaultCopyModelForProvider,
+  getDefaultModelForProvider,
+  getVisualProviderForModel,
+  isSupportedCopyModel,
+  isSupportedCopyProvider,
+  resolveDefaultCopyModel,
+  resolveDefaultCopyProvider
 } from "@/types/adcraft"
+import { renderAdComposition } from "./canvas-renderer"
+import {
+  AdExportFormat,
+  BatchExportSummary,
+  DEFAULT_COMPOSITION_STYLING,
+  DEFAULT_EXPORT_FORMAT,
+  DEFAULT_EXPORT_QUALITY,
+  LastExportResult,
+  buildAdCompositionInput,
+  buildAdExportFileName,
+  buildFourPresetVariations,
+  createAdVariation,
+  deriveBadgeTextFromConfig,
+  resolveInitialCompositionStyling,
+  resolveVariationBackground,
+  resolveVariationBadgeText
+} from "./composition-helpers"
+
+export type {
+  AdExportFormat,
+  BatchExportSummary,
+  LastExportResult
+} from "./composition-helpers"
 
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10MB
 export const ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"]
 export const MIN_BACKGROUND_PROMPT_LENGTH = 10
 export const MAX_BACKGROUND_PROMPT_LENGTH = 700
-export const DEFAULT_VISUAL_MODEL: SupportedStabilityModel = "stability-image-ultra"
+export const DEFAULT_VISUAL_PROVIDER: VisualProvider = "stability"
+export const DEFAULT_VISUAL_MODEL: SupportedVisualModel = "stability-image-ultra"
 export const MAX_BACKGROUND_HISTORY = 6
 export const MAX_STABILITY_SEED = 4294967295
 export const RASTER_IMAGE_DATA_URL_REGEX =
@@ -81,12 +126,51 @@ export interface GeneratedBackgroundItem {
   promptUsed: string
   negativePromptUsed: string
   formatUsed: AdFormatName
-  modelUsed: SupportedStabilityModel
+  providerUsed?: VisualProvider
+  modelUsed: SupportedVisualModel | SupportedStabilityModel
   width: number
   height: number
   aspectRatio: string
   stabilityAspectRatio: string
   generatedAt: string
+}
+
+export interface CopyGenerationErrorDetails {
+  message: string
+  code?: string
+  requestId?: string
+  status?: number
+  provider?: CopyProvider
+}
+
+export interface GeneratedCopyMetadata {
+  provider: CopyProvider
+  model: string
+  source: "ai" | "template"
+}
+
+const SAFE_DIAGNOSTIC_TOKEN_REGEX = /^[A-Za-z0-9._:-]{1,64}$/
+
+function sanitizeClientErrorMessage(raw: unknown, fallback: string): string {
+  if (typeof raw !== "string") return fallback
+  const sanitized = raw
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/<[^>]*>/g, "")
+    .replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]")
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/https?:\/\/[^\s]+/gi, "[REDACTED_URL]")
+    .trim()
+  if (!sanitized) return fallback
+  return sanitized.length > 300 ? `${sanitized.slice(0, 297)}...` : sanitized
+}
+
+function sanitizeClientDiagnosticToken(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || !SAFE_DIAGNOSTIC_TOKEN_REGEX.test(trimmed)) {
+    return undefined
+  }
+  return trimmed
 }
 
 export interface AdStudioState {
@@ -96,12 +180,17 @@ export interface AdStudioState {
   logoImage: AdStudioAsset
   validationErrors: Record<string, string>
   navigationError: string | null
+  copyProvider: CopyProvider
+  copyModel: SupportedCopyModel
   generatedCopy: GeneratedAdCopy | null
+  generatedCopyMeta?: GeneratedCopyMetadata | null
   editableCopy: EditableAdCopy
   isGeneratingCopy: boolean
   copyGenerationError: string | null
+  copyGenerationErrorDetails?: CopyGenerationErrorDetails | null
   isCopyStale: boolean
-  visualModel: SupportedStabilityModel
+  visualProvider: VisualProvider
+  visualModel: SupportedVisualModel
   negativePrompt: string
   visualSeed: string
   generatedBackgrounds: GeneratedBackgroundItem[]
@@ -109,6 +198,12 @@ export interface AdStudioState {
   isGeneratingVisual: boolean
   visualGenerationError: string | null
   staleVisualAcknowledged: boolean
+  compositionStyling?: AdCompositionStyling
+  editableBadgeText?: string
+  exportFormat?: AdExportFormat
+  exportQuality?: number
+  variations?: AdVariation[]
+  activeVariationId?: string
 }
 
 export const initialStudioConfig: AdStudioConfig = {
@@ -311,13 +406,14 @@ export function validateConfigStep2(copy: EditableAdCopy): {
 
 export interface VisualStepValidationInput {
   backgroundPrompt: string
-  visualModel?: SupportedStabilityModel | string
+  visualProvider?: VisualProvider | string
+  visualModel?: SupportedVisualModel | string
   negativePrompt?: string
   visualSeed?: string
 }
 
 /**
- * Validates Step 3 Stability AI visual generation parameters.
+ * Validates Step 3 multi-provider visual generation parameters according to model capabilities.
  * Uses the unified 10-700 background prompt bounds shared with Step 2 (within API schema 5-1000).
  */
 export function validateConfigStep3(input: VisualStepValidationInput): {
@@ -336,29 +432,60 @@ export function validateConfigStep3(input: VisualStepValidationInput): {
     errors.backgroundPrompt = `Background prompt cannot exceed ${MAX_BACKGROUND_PROMPT_LENGTH} characters`
   }
 
-  if (
-    input.visualModel !== undefined &&
-    !SUPPORTED_STABILITY_MODELS.includes(input.visualModel as SupportedStabilityModel)
-  ) {
-    errors.visualModel = `Model must be one of: ${SUPPORTED_STABILITY_MODELS.join(", ")}`
+  let resolvedProvider: VisualProvider = getVisualProviderForModel(input.visualModel)
+  if (input.visualProvider !== undefined) {
+    if (
+      !SUPPORTED_VISUAL_PROVIDERS.includes(input.visualProvider as VisualProvider)
+    ) {
+      errors.visualProvider = `Provider must be one of: ${SUPPORTED_VISUAL_PROVIDERS.join(", ")}`
+    } else {
+      resolvedProvider = input.visualProvider as VisualProvider
+    }
   }
 
-  const negPrompt = (input.negativePrompt ?? "").trim()
-  if (negPrompt.length > 500) {
-    errors.negativePrompt = "Negative prompt cannot exceed 500 characters"
+  let resolvedModel: SupportedVisualModel = getDefaultModelForProvider(resolvedProvider)
+  if (input.visualModel !== undefined) {
+    if (
+      !SUPPORTED_VISUAL_MODELS.includes(input.visualModel as SupportedVisualModel)
+    ) {
+      errors.visualModel = `Model must be one of: ${SUPPORTED_VISUAL_MODELS.join(", ")}`
+    } else {
+      const candidate = input.visualModel as SupportedVisualModel
+      const modelCapability = VISUAL_MODEL_CAPABILITIES[candidate]
+      if (!errors.visualProvider && modelCapability.provider !== resolvedProvider) {
+        errors.visualModel = `Model '${candidate}' is not supported by provider '${resolvedProvider}'`
+      } else {
+        resolvedModel = candidate
+      }
+    }
+  }
+
+  const capability = VISUAL_MODEL_CAPABILITIES[resolvedModel]
+
+  if (capability.supportsNegativePrompt) {
+    const negPrompt = (input.negativePrompt ?? "").trim()
+    if (negPrompt.length > 500) {
+      errors.negativePrompt = "Negative prompt cannot exceed 500 characters"
+    }
   }
 
   let parsedSeed: number | undefined
-  const rawSeed = (input.visualSeed ?? "").trim()
-  if (rawSeed !== "") {
-    if (!/^\d+$/.test(rawSeed)) {
-      errors.visualSeed = "Seed must be a non-negative whole integer"
-    } else {
-      const numericSeed = Number(rawSeed)
-      if (!Number.isSafeInteger(numericSeed) || numericSeed < 0 || numericSeed > MAX_STABILITY_SEED) {
-        errors.visualSeed = `Seed must be an integer between 0 and ${MAX_STABILITY_SEED}`
+  if (capability.supportsSeed) {
+    const rawSeed = (input.visualSeed ?? "").trim()
+    if (rawSeed !== "") {
+      if (!/^\d+$/.test(rawSeed)) {
+        errors.visualSeed = "Seed must be a non-negative whole integer"
       } else {
-        parsedSeed = numericSeed
+        const numericSeed = Number(rawSeed)
+        if (
+          !Number.isSafeInteger(numericSeed) ||
+          numericSeed < 0 ||
+          numericSeed > MAX_STABILITY_SEED
+        ) {
+          errors.visualSeed = `Seed must be an integer between 0 and ${MAX_STABILITY_SEED}`
+        } else {
+          parsedSeed = numericSeed
+        }
       }
     }
   }
@@ -370,11 +497,58 @@ export function validateConfigStep3(input: VisualStepValidationInput): {
   }
 }
 
+export interface UseAdStudioOptions {
+  defaultCopyProvider?: CopyProvider
+  defaultCopyModel?: SupportedCopyModel
+}
+
 /**
  * Custom hook to manage the AdCraft Studio configuration, assets, validation,
- * AI copy generation, copy editing, and multi-step workflow state.
+ * multi-provider AI copy generation, copy editing, and multi-step workflow state.
  */
-export function useAdStudio(initialState?: Partial<AdStudioState>) {
+export function useAdStudio(
+  initialState?: Partial<AdStudioState>,
+  options?: UseAdStudioOptions
+) {
+  const hasOptionModel = isSupportedCopyModel(options?.defaultCopyModel)
+  const resolvedDefaultCopyProvider: CopyProvider = isSupportedCopyProvider(
+    options?.defaultCopyProvider
+  )
+    ? options.defaultCopyProvider
+    : hasOptionModel
+      ? getCopyProviderForModel(options?.defaultCopyModel)
+      : DEFAULT_COPY_PROVIDER
+  const resolvedDefaultCopyModel: SupportedCopyModel =
+    hasOptionModel &&
+    getCopyProviderForModel(options?.defaultCopyModel) ===
+      resolvedDefaultCopyProvider
+      ? (options!.defaultCopyModel as SupportedCopyModel)
+      : resolveDefaultCopyModel(resolvedDefaultCopyProvider)
+
+  const hasInitialModel = isSupportedCopyModel(initialState?.copyModel)
+  const initialCopyProvider: CopyProvider = isSupportedCopyProvider(
+    initialState?.copyProvider
+  )
+    ? initialState.copyProvider
+    : hasInitialModel
+      ? getCopyProviderForModel(initialState?.copyModel)
+      : resolvedDefaultCopyProvider
+  const initialCopyModel: SupportedCopyModel =
+    hasInitialModel &&
+    getCopyProviderForModel(initialState?.copyModel) === initialCopyProvider
+      ? (initialState!.copyModel as SupportedCopyModel)
+      : initialState?.copyProvider
+        ? getDefaultCopyModelForProvider(initialCopyProvider)
+        : resolvedDefaultCopyModel
+
+  const initialVisualModel: SupportedVisualModel =
+    initialState?.visualModel ?? DEFAULT_VISUAL_MODEL
+  const initialVisualProvider: VisualProvider =
+    initialState?.visualProvider ??
+    (initialState?.visualModel
+      ? getVisualProviderForModel(initialState.visualModel)
+      : DEFAULT_VISUAL_PROVIDER)
+
   const [currentStep, setCurrentStep] = useState<number>(initialState?.currentStep ?? 1)
   const [config, setConfig] = useState<AdStudioConfig>({
     ...initialStudioConfig,
@@ -394,11 +568,18 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
   )
 
   // Step 2 Copy Generation & Editing state
+  const [copyProvider, setCopyProvider] = useState<CopyProvider>(initialCopyProvider)
+  const [copyModel, setCopyModel] = useState<SupportedCopyModel>(initialCopyModel)
+  const [generatedCopyMeta, setGeneratedCopyMeta] =
+    useState<GeneratedCopyMetadata | null>(
+      initialState?.generatedCopyMeta ?? null
+    )
   const [generatedCopy, setGeneratedCopy] = useState<GeneratedAdCopy | null>(
     initialState?.generatedCopy ?? null
   )
-  const [editableCopy, setEditableCopy] = useState<EditableAdCopy>(
-    initialState?.editableCopy ?? initialEditableCopy
+  const [backgroundPrompt, setBackgroundPrompt] = useState<string>(
+    initialState?.editableCopy?.backgroundPrompt ??
+      initialEditableCopy.backgroundPrompt
   )
   const [isGeneratingCopy, setIsGeneratingCopy] = useState<boolean>(
     initialState?.isGeneratingCopy ?? false
@@ -406,13 +587,20 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
   const [copyGenerationError, setCopyGenerationError] = useState<string | null>(
     initialState?.copyGenerationError ?? null
   )
+  const [copyGenerationErrorDetails, setCopyGenerationErrorDetails] =
+    useState<CopyGenerationErrorDetails | null>(
+      initialState?.copyGenerationErrorDetails ?? null
+    )
   const [isCopyStale, setIsCopyStale] = useState<boolean>(
     initialState?.isCopyStale ?? false
   )
 
   // Step 3 Visual Generation & Background Selection state
-  const [visualModel, setVisualModel] = useState<SupportedStabilityModel>(
-    initialState?.visualModel ?? DEFAULT_VISUAL_MODEL
+  const [visualProvider, setVisualProvider] = useState<VisualProvider>(
+    initialVisualProvider
+  )
+  const [visualModel, setVisualModel] = useState<SupportedVisualModel>(
+    initialVisualModel
   )
   const [negativePrompt, setNegativePrompt] = useState<string>(
     initialState?.negativePrompt ?? ""
@@ -425,7 +613,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
   )
   const [selectedBackgroundId, setSelectedBackgroundId] = useState<string | null>(
     initialState?.selectedBackgroundId ??
-      (initialState?.generatedBackgrounds?.[0]?.id ?? null)
+    (initialState?.generatedBackgrounds?.[0]?.id ?? null)
   )
   const [isGeneratingVisual, setIsGeneratingVisual] = useState<boolean>(
     initialState?.isGeneratingVisual ?? false
@@ -438,6 +626,54 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     initialState?.staleVisualAcknowledged ?? false
   )
 
+  // Step 4 Multi-Variation Composition Editing & Export state
+  const [variations, setVariations] = useState<AdVariation[]>(() => {
+    if (initialState?.variations && initialState.variations.length > 0) {
+      return initialState.variations
+    }
+    const baseCfg = {
+      ...initialStudioConfig,
+      ...initialState?.config
+    }
+    const initialStyling = initialState?.compositionStyling
+      ? { ...DEFAULT_COMPOSITION_STYLING, ...initialState.compositionStyling }
+      : resolveInitialCompositionStyling(initialState?.generatedCopy)
+    return [
+      createAdVariation({
+        id: "var-1",
+        name: "Variation 1 — Primary",
+        preset: "custom",
+        config: baseCfg,
+        generatedCopy: initialState?.generatedCopy ?? null,
+        baseEditableCopy:
+          initialState?.editableCopy ??
+          initialState?.generatedCopy ??
+          initialEditableCopy,
+        badgeText: initialState?.editableBadgeText,
+        badgeCustomized: initialState?.editableBadgeText !== undefined,
+        backgroundId: null,
+        overrideStyling: initialStyling,
+        preserveEmptyCopy: true
+      })
+    ]
+  })
+  const [activeVariationId, setActiveVariationId] = useState<string>(
+    () =>
+      initialState?.activeVariationId ||
+      initialState?.variations?.[0]?.id ||
+      "var-1"
+  )
+  const [exportFormat, setExportFormat] = useState<AdExportFormat>(
+    initialState?.exportFormat ?? DEFAULT_EXPORT_FORMAT
+  )
+  const [exportQuality, setExportQuality] = useState<number>(
+    initialState?.exportQuality ?? DEFAULT_EXPORT_QUALITY
+  )
+  const [isExporting, setIsExporting] = useState<boolean>(false)
+  const [exportError, setExportError] = useState<string | null>(null)
+  const [lastBatchExportSummary, setLastBatchExportSummary] =
+    useState<BatchExportSummary | null>(null)
+
   // Monotonic sequence counters for race condition prevention
   const productSelectionSeqRef = useRef<number>(0)
   const logoSelectionSeqRef = useRef<number>(0)
@@ -446,44 +682,129 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
   const generatedCopyRef = useRef<GeneratedAdCopy | null>(
     initialState?.generatedCopy ?? null
   )
+  const isCompositionCustomizedRef = useRef<boolean>(
+    Boolean(initialState?.compositionStyling)
+  )
+  const variationSeqRef = useRef<number>(1)
+  const variationsRef = useRef<AdVariation[]>(variations)
+  variationsRef.current = variations
+  const activeVariationIdRef = useRef<string>(activeVariationId)
+  activeVariationIdRef.current = activeVariationId
   const visualGenerationSeqRef = useRef<number>(0)
   const isGeneratingVisualRef = useRef<boolean>(false)
   const visualAbortControllerRef = useRef<AbortController | null>(null)
+  const exportSeqRef = useRef<number>(0)
+  const isExportingRef = useRef<boolean>(false)
+  const pendingRevokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(
+    new Set()
+  )
   const isMountedRef = useRef<boolean>(true)
-
-  const abortAndInvalidatePendingRequests = useCallback(() => {
-    productSelectionSeqRef.current++
-    logoSelectionSeqRef.current++
-    copyGenerationSeqRef.current++
-    visualGenerationSeqRef.current++
-    isGeneratingCopyRef.current = false
-    isGeneratingVisualRef.current = false
-    if (visualAbortControllerRef.current) {
-      visualAbortControllerRef.current.abort()
-      visualAbortControllerRef.current = null
-    }
-  }, [])
 
   useEffect(() => {
     isMountedRef.current = true
+    const revokeTimers = pendingRevokeTimersRef.current
     return () => {
       isMountedRef.current = false
-      abortAndInvalidatePendingRequests()
+      productSelectionSeqRef.current++
+      logoSelectionSeqRef.current++
+      copyGenerationSeqRef.current++
+      visualGenerationSeqRef.current++
+      exportSeqRef.current++
+      isGeneratingCopyRef.current = false
+      isGeneratingVisualRef.current = false
+      isExportingRef.current = false
+      if (visualAbortControllerRef.current) {
+        visualAbortControllerRef.current.abort()
+        visualAbortControllerRef.current = null
+      }
+      revokeTimers.forEach(timerId => clearTimeout(timerId))
+      revokeTimers.clear()
     }
-  }, [abortAndInvalidatePendingRequests])
+  }, [])
 
   // Derived Step 3 selection & staleness states
   const selectedBackground =
     generatedBackgrounds.find(bg => bg.id === selectedBackgroundId) ?? null
   const generatedVisual = selectedBackground?.visual ?? null
+
+  // Derived active variation & Step 4 single-source composition state
+  const activeVariation =
+    variations.find(v => v.id === activeVariationId) ?? variations[0]
+  const editableCopy: EditableAdCopy = useMemo(
+    () => ({
+      headline: activeVariation.headline,
+      primaryText: activeVariation.primaryText,
+      description: activeVariation.description,
+      callToAction: activeVariation.callToAction,
+      backgroundPrompt
+    }),
+    [
+      activeVariation.callToAction,
+      activeVariation.description,
+      activeVariation.headline,
+      activeVariation.primaryText,
+      backgroundPrompt
+    ]
+  )
+  const compositionStyling = activeVariation.styling
+  const editableBadgeText = resolveVariationBadgeText(activeVariation, config)
+  const isBadgeCustomized = Boolean(activeVariation.badgeCustomized)
+  const lastExportResult: LastExportResult | null =
+    activeVariation.lastExportResult ?? null
+  const activeVariationBackground = resolveVariationBackground(
+    activeVariation,
+    generatedBackgrounds,
+    selectedBackground
+  )
+
   const isVisualPromptStale = Boolean(
     selectedBackground &&
-      selectedBackground.promptUsed.trim() !== editableCopy.backgroundPrompt.trim()
+    selectedBackground.promptUsed.trim() !== backgroundPrompt.trim()
   )
   const isVisualFormatStale = Boolean(
     selectedBackground && selectedBackground.formatUsed !== config.format
   )
   const isVisualStale = isVisualPromptStale || isVisualFormatStale
+
+  const compositionState = useMemo(
+    () =>
+      buildAdCompositionInput({
+        config,
+        editableCopy,
+        badgeText: editableBadgeText,
+        productImage,
+        logoImage,
+        selectedBackground: activeVariationBackground,
+        styling: compositionStyling,
+        outputFormat: exportFormat,
+        quality: exportQuality
+      }),
+    [
+      activeVariationBackground,
+      compositionStyling,
+      config,
+      editableBadgeText,
+      editableCopy,
+      exportFormat,
+      exportQuality,
+      logoImage,
+      productImage
+    ]
+  )
+
+  const updateActiveVariation = useCallback(
+    (updater: (prev: AdVariation) => AdVariation) => {
+      const targetId = activeVariationIdRef.current
+      setVariations(prev => {
+        const hasTarget = prev.some(v => v.id === targetId)
+        const resolvedId = hasTarget ? targetId : prev[0]?.id
+        const next = prev.map(v => (v.id === resolvedId ? updater(v) : v))
+        variationsRef.current = next
+        return next
+      })
+    },
+    []
+  )
 
   const clearNavigationError = useCallback(() => {
     setNavigationError(null)
@@ -634,19 +955,29 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     return valid
   }, [config])
 
+  const clearCopyErrorState = useCallback(() => {
+    setCopyGenerationError(null)
+    setCopyGenerationErrorDetails(null)
+  }, [])
+
   const validateStep2 = useCallback((): boolean => {
     const { valid, errors } = validateConfigStep2(editableCopy)
     if (!valid) {
       const firstError = Object.values(errors)[0]
       setCopyGenerationError(firstError)
+      setCopyGenerationErrorDetails(null)
       return false
     }
-    setCopyGenerationError(null)
+    clearCopyErrorState()
     return true
-  }, [editableCopy])
+  }, [clearCopyErrorState, editableCopy])
 
-  const handleGenerateCopy = useCallback(
-    async (workspaceId?: string): Promise<boolean> => {
+  const executeCopyGeneration = useCallback(
+    async (
+      workspaceId?: string,
+      override?: { provider?: CopyProvider; model?: SupportedCopyModel },
+      options?: { updateActiveVariationOnly?: boolean }
+    ): Promise<boolean> => {
       // Prevent duplicate generation requests if one is already in-flight
       if (isGeneratingCopyRef.current) {
         return false
@@ -657,19 +988,44 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         return false
       }
 
+      const targetProvider: CopyProvider =
+        override?.provider && isSupportedCopyProvider(override.provider)
+          ? override.provider
+          : override?.model && isSupportedCopyModel(override.model)
+            ? getCopyProviderForModel(override.model)
+            : copyProvider
+
+      const targetModel: SupportedCopyModel =
+        override?.model &&
+        isSupportedCopyModel(override.model) &&
+        getCopyProviderForModel(override.model) === targetProvider
+          ? override.model
+          : getCopyProviderForModel(copyModel) === targetProvider
+            ? copyModel
+            : getDefaultCopyModelForProvider(targetProvider)
+
+      if (targetProvider !== copyProvider) {
+        setCopyProvider(targetProvider)
+      }
+      if (targetModel !== copyModel) {
+        setCopyModel(targetModel)
+      }
+
       const seq = ++copyGenerationSeqRef.current
       isGeneratingCopyRef.current = true
       setIsGeneratingCopy(true)
-      setCopyGenerationError(null)
+      clearCopyErrorState()
       setNavigationError(null)
 
       try {
         const payload: Record<string, any> = {
+          provider: targetProvider,
           productName: config.productName.trim(),
           productDescription: config.productDescription.trim(),
           platform: config.platform,
           tone: config.tone,
-          format: config.format
+          format: config.format,
+          model: targetModel
         }
 
         if (config.productFeatures && config.productFeatures.length > 0) {
@@ -715,25 +1071,85 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           data = null
         }
 
+        const requestId = sanitizeClientDiagnosticToken(
+          res.headers?.get?.("X-Request-Id") ??
+            res.headers?.get?.("x-request-id") ??
+            data?.requestId
+        )
+
         if (!res.ok || !data?.success) {
-          const errMsg =
+          const rawMsg =
             (typeof data?.message === "string" && data.message.trim()) ||
             (typeof data?.error === "string" && data.error.trim()) ||
             `Copy generation failed (${res.status})`
+          const errMsg = sanitizeClientErrorMessage(
+            rawMsg,
+            `Copy generation failed (${res.status})`
+          )
+          const errorCode = sanitizeClientDiagnosticToken(data?.code)
           setCopyGenerationError(errMsg)
+          setCopyGenerationErrorDetails({
+            message: errMsg,
+            ...(errorCode ? { code: errorCode } : {}),
+            ...(requestId ? { requestId } : {}),
+            ...(typeof res.status === "number" ? { status: res.status } : {}),
+            provider: targetProvider
+          })
           return false
         }
 
         const copy: GeneratedAdCopy = data.data.copy
+        const meta = data?.data?.metadata
+        const resolvedProvider: CopyProvider = isSupportedCopyProvider(
+          meta?.provider
+        )
+          ? meta.provider
+          : targetProvider
+        const resolvedSource: "ai" | "template" =
+          meta?.source === "template" || resolvedProvider === "template"
+            ? "template"
+            : "ai"
+
+        if (options?.updateActiveVariationOnly) {
+          updateActiveVariation(prev => ({
+            ...prev,
+            headline: copy.headline,
+            primaryText: copy.primaryText,
+            description: copy.description,
+            callToAction: copy.callToAction
+          }))
+          setExportError(null)
+          return true
+        }
+
         generatedCopyRef.current = copy
         setGeneratedCopy(copy)
-        setEditableCopy({
-          headline: copy.headline,
-          primaryText: copy.primaryText,
-          description: copy.description,
-          callToAction: copy.callToAction,
-          backgroundPrompt: copy.backgroundPrompt
+        setGeneratedCopyMeta({
+          provider: resolvedProvider,
+          model:
+            typeof meta?.model === "string" && meta.model.trim()
+              ? meta.model
+              : targetModel,
+          source: resolvedSource
         })
+        setBackgroundPrompt(copy.backgroundPrompt)
+        const nextStyling = !isCompositionCustomizedRef.current
+          ? resolveInitialCompositionStyling(copy)
+          : variationsRef.current.find(v => v.id === activeVariationIdRef.current)
+              ?.styling || resolveInitialCompositionStyling(copy)
+        setVariations([
+          createAdVariation({
+            id: "var-1",
+            name: "Variation 1 — Primary",
+            preset: "custom",
+            config,
+            generatedCopy: copy,
+            baseEditableCopy: copy,
+            overrideStyling: nextStyling
+          })
+        ])
+        setActiveVariationId("var-1")
+        setLastBatchExportSummary(null)
         setIsCopyStale(false)
         setStaleVisualAcknowledged(false)
         setCurrentStep(2)
@@ -742,8 +1158,16 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         if (seq !== copyGenerationSeqRef.current) {
           return false
         }
-        const msg = err.message || "Network error while generating ad copy"
+        const msg = sanitizeClientErrorMessage(
+          err?.message,
+          "Network error while generating ad copy"
+        )
         setCopyGenerationError(msg)
+        setCopyGenerationErrorDetails({
+          message: msg,
+          code: "NETWORK_ERROR",
+          provider: targetProvider
+        })
         return false
       } finally {
         if (seq === copyGenerationSeqRef.current) {
@@ -752,20 +1176,73 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         }
       }
     },
-    [config, validateStep1]
+    [
+      clearCopyErrorState,
+      config,
+      copyModel,
+      copyProvider,
+      updateActiveVariation,
+      validateStep1
+    ]
+  )
+
+  const handleGenerateCopy = useCallback(
+    async (
+      workspaceId?: string,
+      override?: { provider?: CopyProvider; model?: SupportedCopyModel }
+    ): Promise<boolean> =>
+      executeCopyGeneration(workspaceId, override, {
+        updateActiveVariationOnly: false
+      }),
+    [executeCopyGeneration]
+  )
+
+  const handleRegenerateVariationCopyAI = useCallback(
+    async (workspaceId?: string): Promise<boolean> =>
+      executeCopyGeneration(workspaceId, undefined, {
+        updateActiveVariationOnly: true
+      }),
+    [executeCopyGeneration]
+  )
+
+  const handleCopyProviderChange = useCallback(
+    (provider: CopyProvider) => {
+      if (!isSupportedCopyProvider(provider)) return
+      setCopyProvider(provider)
+      setCopyModel(prevModel =>
+        getCopyProviderForModel(prevModel) === provider
+          ? prevModel
+          : getDefaultCopyModelForProvider(provider)
+      )
+      setNavigationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        clearCopyErrorState()
+      }
+    },
+    [clearCopyErrorState, copyGenerationError, copyGenerationErrorDetails]
+  )
+
+  const handleCopyModelChange = useCallback(
+    (model: SupportedCopyModel) => {
+      if (!isSupportedCopyModel(model)) return
+      setCopyProvider(getCopyProviderForModel(model))
+      setCopyModel(model)
+      setNavigationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        clearCopyErrorState()
+      }
+    },
+    [clearCopyErrorState, copyGenerationError, copyGenerationErrorDetails]
   )
 
   const handleCopyFieldChange = useCallback(
     (field: keyof EditableAdCopy, value: string) => {
-      setEditableCopy(prev => ({
-        ...prev,
-        [field]: value
-      }))
       setNavigationError(null)
-      if (copyGenerationError) {
-        setCopyGenerationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        clearCopyErrorState()
       }
       if (field === "backgroundPrompt") {
+        setBackgroundPrompt(value)
         setStaleVisualAcknowledged(false)
         if (visualGenerationError) {
           setVisualGenerationError(null)
@@ -776,29 +1253,50 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           delete next.backgroundPrompt
           return next
         })
+      } else {
+        updateActiveVariation(prev => ({
+          ...prev,
+          [field]: value
+        }))
+        setExportError(null)
       }
     },
-    [copyGenerationError, visualGenerationError]
+    [
+      clearCopyErrorState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      updateActiveVariation,
+      visualGenerationError
+    ]
   )
 
-  const handleSelectHeadlineAlternative = useCallback((headline: string) => {
-    setEditableCopy(prev => ({
-      ...prev,
-      headline
-    }))
-  }, [])
+  const handleSelectHeadlineAlternative = useCallback(
+    (headline: string) => {
+      updateActiveVariation(prev => ({
+        ...prev,
+        headline
+      }))
+      setExportError(null)
+    },
+    [updateActiveVariation]
+  )
 
-  const handleSelectCopyAlternative = useCallback((primaryText: string) => {
-    setEditableCopy(prev => ({
-      ...prev,
-      primaryText
-    }))
-  }, [])
+  const handleSelectCopyAlternative = useCallback(
+    (primaryText: string) => {
+      updateActiveVariation(prev => ({
+        ...prev,
+        primaryText
+      }))
+      setExportError(null)
+    },
+    [updateActiveVariation]
+  )
 
   // Step 3 handlers
   const validateStep3 = useCallback((): boolean => {
     const { valid, errors } = validateConfigStep3({
       backgroundPrompt: editableCopy.backgroundPrompt,
+      visualProvider,
       visualModel,
       negativePrompt,
       visualSeed
@@ -811,21 +1309,18 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     }
     setVisualGenerationError(null)
     return true
-  }, [editableCopy.backgroundPrompt, negativePrompt, visualModel, visualSeed])
+  }, [editableCopy.backgroundPrompt, negativePrompt, visualModel, visualProvider, visualSeed])
 
   const handleBackgroundPromptChange = useCallback(
     (value: string) => {
-      setEditableCopy(prev => ({
-        ...prev,
-        backgroundPrompt: value
-      }))
+      setBackgroundPrompt(value)
       setStaleVisualAcknowledged(false)
       setNavigationError(null)
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
-      if (copyGenerationError) {
-        setCopyGenerationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        clearCopyErrorState()
       }
       setVisualFieldErrors(prev => {
         if (!prev.backgroundPrompt) return prev
@@ -834,19 +1329,60 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         return next
       })
     },
-    [copyGenerationError, visualGenerationError]
+    [
+      clearCopyErrorState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      visualGenerationError
+    ]
+  )
+
+  const handleVisualProviderChange = useCallback(
+    (provider: VisualProvider) => {
+      setVisualProvider(provider)
+      setVisualModel(prevModel => {
+        const capability = VISUAL_MODEL_CAPABILITIES[prevModel]
+        if (capability && capability.provider === provider) {
+          return prevModel
+        }
+        return getDefaultModelForProvider(provider)
+      })
+      setNavigationError(null)
+      if (visualGenerationError) {
+        setVisualGenerationError(null)
+      }
+      setVisualFieldErrors(prev => {
+        if (
+          !prev.visualProvider &&
+          !prev.visualModel &&
+          !prev.negativePrompt &&
+          !prev.visualSeed
+        ) {
+          return prev
+        }
+        const next = { ...prev }
+        delete next.visualProvider
+        delete next.visualModel
+        delete next.negativePrompt
+        delete next.visualSeed
+        return next
+      })
+    },
+    [visualGenerationError]
   )
 
   const handleVisualModelChange = useCallback(
-    (model: SupportedStabilityModel) => {
+    (model: SupportedVisualModel) => {
+      setVisualProvider(getVisualProviderForModel(model))
       setVisualModel(model)
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
       setVisualFieldErrors(prev => {
-        if (!prev.visualModel) return prev
+        if (!prev.visualModel && !prev.visualProvider) return prev
         const next = { ...prev }
         delete next.visualModel
+        delete next.visualProvider
         return next
       })
     },
@@ -901,10 +1437,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
 
   const handleRevertPromptToSelected = useCallback(() => {
     if (!selectedBackground) return
-    setEditableCopy(prev => ({
-      ...prev,
-      backgroundPrompt: selectedBackground.promptUsed
-    }))
+    setBackgroundPrompt(selectedBackground.promptUsed)
     setStaleVisualAcknowledged(false)
     setNavigationError(null)
     setVisualGenerationError(null)
@@ -935,6 +1468,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
 
       const validation = validateConfigStep3({
         backgroundPrompt: editableCopy.backgroundPrompt,
+        visualProvider,
         visualModel,
         negativePrompt,
         visualSeed
@@ -947,10 +1481,16 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       }
 
       const promptSnapshot = editableCopy.backgroundPrompt.trim()
-      const negativePromptSnapshot = negativePrompt.trim()
       const formatSnapshot = config.format
+      const providerSnapshot = visualProvider
       const modelSnapshot = visualModel
-      const seedSnapshot = validation.parsedSeed
+      const capability = VISUAL_MODEL_CAPABILITIES[modelSnapshot]
+      const negativePromptSnapshot = capability?.supportsNegativePrompt
+        ? negativePrompt.trim()
+        : ""
+      const seedSnapshot = capability?.supportsSeed
+        ? validation.parsedSeed
+        : undefined
 
       const seq = ++visualGenerationSeqRef.current
       isGeneratingVisualRef.current = true
@@ -969,6 +1509,9 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           model: modelSnapshot
         }
 
+        if (providerSnapshot !== DEFAULT_VISUAL_PROVIDER) {
+          payload.provider = providerSnapshot
+        }
         if (negativePromptSnapshot) {
           payload.negativePrompt = negativePromptSnapshot
         }
@@ -1026,6 +1569,11 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         const formatInfo = data?.data?.format
         const metadataInfo = data?.data?.metadata
         const formatFallback = AD_FORMATS[formatSnapshot]
+        const resolvedProviderUsed: VisualProvider =
+          metadataInfo?.provider === "cloudflare" ||
+          metadataInfo?.provider === "stability"
+            ? metadataInfo.provider
+            : providerSnapshot
 
         const newItem: GeneratedBackgroundItem = {
           id: `bg-${Date.now()}-${seq}`,
@@ -1033,7 +1581,9 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           promptUsed: promptSnapshot,
           negativePromptUsed: negativePromptSnapshot,
           formatUsed: formatSnapshot,
-          modelUsed: (metadataInfo?.model as SupportedStabilityModel) || modelSnapshot,
+          providerUsed: resolvedProviderUsed,
+          modelUsed:
+            (metadataInfo?.model as SupportedVisualModel) || modelSnapshot,
           width:
             typeof formatInfo?.width === "number"
               ? formatInfo.width
@@ -1090,9 +1640,508 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       editableCopy.backgroundPrompt,
       negativePrompt,
       visualModel,
+      visualProvider,
       visualSeed
     ]
   )
+
+  // Step 4 Multi-Variation Composition Editing & Export handlers
+  const handleCompositionStyleChange = useCallback(
+    <K extends keyof AdCompositionStyling>(
+      field: K,
+      value: AdCompositionStyling[K]
+    ) => {
+      isCompositionCustomizedRef.current = true
+      updateActiveVariation(prev => ({
+        ...prev,
+        styling: {
+          ...prev.styling,
+          [field]: value
+        }
+      }))
+      setExportError(null)
+    },
+    [updateActiveVariation]
+  )
+
+  const handleCompositionStylePatch = useCallback(
+    (patch: Partial<AdCompositionStyling>) => {
+      isCompositionCustomizedRef.current = true
+      updateActiveVariation(prev => ({
+        ...prev,
+        styling: {
+          ...prev.styling,
+          ...patch
+        }
+      }))
+      setExportError(null)
+    },
+    [updateActiveVariation]
+  )
+
+  const handleEditableBadgeTextChange = useCallback(
+    (value: string) => {
+      updateActiveVariation(prev => ({
+        ...prev,
+        badgeText: value,
+        badgeCustomized: true
+      }))
+      setExportError(null)
+    },
+    [updateActiveVariation]
+  )
+
+  const handleRestoreCopyFromGenerated = useCallback(() => {
+    const orig = generatedCopyRef.current
+    updateActiveVariation(prev => ({
+      ...prev,
+      headline: orig ? orig.headline : prev.initialSnapshot.headline,
+      primaryText: orig ? orig.primaryText : prev.initialSnapshot.primaryText,
+      description: orig ? orig.description : prev.initialSnapshot.description,
+      callToAction: orig
+        ? orig.callToAction
+        : prev.initialSnapshot.callToAction,
+      badgeText: orig ? deriveBadgeTextFromConfig(config) : prev.initialSnapshot.badgeText,
+      badgeCustomized: orig ? false : prev.initialSnapshot.badgeCustomized,
+      styling: {
+        ...prev.styling,
+        showBadge: orig ? true : prev.initialSnapshot.styling.showBadge,
+        showDescription: orig
+          ? true
+          : prev.initialSnapshot.styling.showDescription
+      }
+    }))
+    clearCopyErrorState()
+    setExportError(null)
+  }, [clearCopyErrorState, config, updateActiveVariation])
+
+  const handleResetCompositionStyling = useCallback(() => {
+    isCompositionCustomizedRef.current = false
+    updateActiveVariation(prev => ({
+      ...prev,
+      styling:
+        prev.preset !== "custom"
+          ? { ...prev.initialSnapshot.styling }
+          : resolveInitialCompositionStyling(generatedCopyRef.current)
+    }))
+    setExportError(null)
+  }, [updateActiveVariation])
+
+  const handleSelectVariation = useCallback((variationId: string) => {
+    const exists = variationsRef.current.some(v => v.id === variationId)
+    if (!exists) return
+    activeVariationIdRef.current = variationId
+    setActiveVariationId(variationId)
+    setExportError(null)
+    clearCopyErrorState()
+  }, [clearCopyErrorState])
+
+  const handleGeneratePresetVariations = useCallback(() => {
+    const baseCurrent =
+      variationsRef.current.find(v => v.id === activeVariationIdRef.current) ||
+      variationsRef.current[0]
+    const presets = buildFourPresetVariations({
+      config,
+      generatedCopy: generatedCopyRef.current,
+      baseEditableCopy: {
+        headline: baseCurrent?.headline || "",
+        primaryText: baseCurrent?.primaryText || "",
+        description: baseCurrent?.description || "",
+        callToAction: baseCurrent?.callToAction || ""
+      },
+      generatedBackgrounds,
+      selectedBackgroundId,
+      idPrefix: `var-${++variationSeqRef.current}`
+    })
+    variationsRef.current = presets
+    activeVariationIdRef.current = presets[0].id
+    setVariations(presets)
+    setActiveVariationId(presets[0].id)
+    setLastBatchExportSummary(null)
+    setExportError(null)
+  }, [config, generatedBackgrounds, selectedBackgroundId])
+
+  const handleAddVariation = useCallback(
+    (mode: AdVariationPresetKey | "duplicate" = "duplicate"): string | null => {
+      if (variationsRef.current.length >= MAX_AD_VARIATIONS) {
+        return null
+      }
+      const nextNum = ++variationSeqRef.current
+      const newId = `var-${nextNum}`
+      const active =
+        variationsRef.current.find(v => v.id === activeVariationIdRef.current) ||
+        variationsRef.current[0]
+
+      let created: AdVariation
+      if (mode === "duplicate" && active) {
+        const snapshot = {
+          headline: active.headline,
+          primaryText: active.primaryText,
+          description: active.description,
+          callToAction: active.callToAction,
+          badgeText: resolveVariationBadgeText(active, config),
+          badgeCustomized: Boolean(active.badgeCustomized),
+          styling: { ...active.styling }
+        }
+        created = {
+          id: newId,
+          name: `${active.name.slice(0, 50)} Copy`,
+          preset: active.preset,
+          headline: snapshot.headline,
+          primaryText: snapshot.primaryText,
+          description: snapshot.description,
+          callToAction: snapshot.callToAction,
+          badgeText: snapshot.badgeText,
+          badgeCustomized: snapshot.badgeCustomized,
+          styling: { ...snapshot.styling },
+          backgroundId: active.backgroundId ?? null,
+          initialSnapshot: snapshot,
+          lastExportResult: null
+        }
+      } else {
+        const presetKey: AdVariationPresetKey =
+          mode === "duplicate" ? "custom" : mode
+        created = createAdVariation({
+          id: newId,
+          name:
+            presetKey === "custom"
+              ? `Variation ${variationsRef.current.length + 1}`
+              : `Variation ${variationsRef.current.length + 1} — ${presetKey.charAt(0).toUpperCase()}${presetKey.slice(1)}`,
+          preset: presetKey,
+          config,
+          generatedCopy: generatedCopyRef.current,
+          baseEditableCopy: {
+            headline: active?.headline || "",
+            primaryText: active?.primaryText || "",
+            description: active?.description || "",
+            callToAction: active?.callToAction || ""
+          },
+          backgroundId: active?.backgroundId ?? selectedBackgroundId
+        })
+      }
+
+      variationsRef.current = [...variationsRef.current, created]
+      activeVariationIdRef.current = created.id
+      setVariations(prev => [...prev, created])
+      setActiveVariationId(created.id)
+      setExportError(null)
+      return created.id
+    },
+    [config, selectedBackgroundId]
+  )
+
+  const handleRenameVariation = useCallback(
+    (variationId: string, name: string): boolean => {
+      const trimmed = name.trim().slice(0, 60)
+      if (!trimmed) return false
+      setVariations(prev =>
+        prev.map(v => (v.id === variationId ? { ...v, name: trimmed } : v))
+      )
+      return true
+    },
+    []
+  )
+
+  const handleDeleteVariation = useCallback(
+    (variationId: string): boolean => {
+      const current = variationsRef.current
+      if (current.length <= 1) {
+        return false
+      }
+      const idx = current.findIndex(v => v.id === variationId)
+      if (idx === -1) return false
+      const remaining = current.filter(v => v.id !== variationId)
+      variationsRef.current = remaining
+      setVariations(remaining)
+      if (activeVariationIdRef.current === variationId) {
+        const fallbackIdx = Math.min(idx, remaining.length - 1)
+        const nextActiveId = remaining[fallbackIdx].id
+        activeVariationIdRef.current = nextActiveId
+        setActiveVariationId(nextActiveId)
+      }
+      setExportError(null)
+      return true
+    },
+    []
+  )
+
+  const handleRestoreVariation = useCallback((variationId: string) => {
+    setVariations(prev =>
+      prev.map(v => {
+        if (v.id !== variationId) return v
+        return {
+          ...v,
+          headline: v.initialSnapshot.headline,
+          primaryText: v.initialSnapshot.primaryText,
+          description: v.initialSnapshot.description,
+          callToAction: v.initialSnapshot.callToAction,
+          badgeText: v.initialSnapshot.badgeText,
+          badgeCustomized: Boolean(v.initialSnapshot.badgeCustomized),
+          styling: { ...v.initialSnapshot.styling }
+        }
+      })
+    )
+    setExportError(null)
+  }, [])
+
+  const handleVariationBackgroundChange = useCallback(
+    (variationId: string, backgroundId: string | null) => {
+      setVariations(prev =>
+        prev.map(v => (v.id === variationId ? { ...v, backgroundId } : v))
+      )
+      setExportError(null)
+    },
+    []
+  )
+
+  const handleExportFormatChange = useCallback((format: AdExportFormat) => {
+    setExportFormat(format)
+    setExportError(null)
+  }, [])
+
+  const handleExportQualityChange = useCallback((quality: number) => {
+    const clamped = Math.min(1, Math.max(0.1, Number(quality) || DEFAULT_EXPORT_QUALITY))
+    setExportQuality(clamped)
+    setExportError(null)
+  }, [])
+
+  const exportSingleVariation = useCallback(
+    async (
+      targetVariation: AdVariation,
+      useVariationSlug: boolean
+    ): Promise<
+      | { success: true; result: LastExportResult }
+      | { success: false; error: string }
+    > => {
+      const bgItem = resolveVariationBackground(
+        targetVariation,
+        generatedBackgrounds,
+        selectedBackground
+      )
+      const built = buildAdCompositionInput({
+        config,
+        editableCopy: {
+          headline: targetVariation.headline,
+          primaryText: targetVariation.primaryText,
+          description: targetVariation.description,
+          callToAction: targetVariation.callToAction,
+          backgroundPrompt
+        },
+        badgeText: resolveVariationBadgeText(targetVariation, config),
+        productImage,
+        logoImage,
+        selectedBackground: bgItem,
+        styling: targetVariation.styling,
+        outputFormat: exportFormat,
+        quality: exportQuality
+      })
+
+      if (!built.input) {
+        return {
+          success: false,
+          error: built.error || "Advertisement composition is incomplete."
+        }
+      }
+
+      let objectUrl: string | null = null
+      try {
+        const output = await renderAdComposition(built.input)
+        const fileName = buildAdExportFileName(
+          config.productName,
+          output.format,
+          output.dimensions,
+          exportFormat,
+          useVariationSlug ? targetVariation.name : undefined
+        )
+
+        if (
+          typeof document !== "undefined" &&
+          typeof URL !== "undefined" &&
+          typeof URL.createObjectURL === "function"
+        ) {
+          objectUrl = URL.createObjectURL(output.blob)
+          const anchor = document.createElement("a")
+          anchor.href = objectUrl
+          anchor.download = fileName
+          anchor.style.display = "none"
+          document.body.appendChild(anchor)
+          anchor.click()
+          document.body.removeChild(anchor)
+        }
+
+        const result: LastExportResult = {
+          format: exportFormat,
+          mimeType: output.mimeType,
+          dimensions: output.dimensions,
+          byteSize: output.blob.size,
+          fileName,
+          exportedAt: output.renderedAt
+        }
+
+        return { success: true, result }
+      } catch (err: any) {
+        const message =
+          typeof err?.message === "string" && err.message.trim()
+            ? err.message.trim()
+            : "Failed to render and export advertisement. Please review your text and assets."
+        return { success: false, error: message }
+      } finally {
+        if (objectUrl && typeof URL.revokeObjectURL === "function") {
+          const urlToRevoke = objectUrl
+          const timerId = setTimeout(() => {
+            pendingRevokeTimersRef.current.delete(timerId)
+            URL.revokeObjectURL(urlToRevoke)
+          }, 1000)
+          pendingRevokeTimersRef.current.add(timerId)
+        }
+      }
+    },
+    [
+      backgroundPrompt,
+      config,
+      exportFormat,
+      exportQuality,
+      generatedBackgrounds,
+      logoImage,
+      productImage,
+      selectedBackground
+    ]
+  )
+
+  const handleExportAd = useCallback(
+    async (targetVariationId?: string): Promise<boolean> => {
+      if (isExportingRef.current) {
+        return false
+      }
+
+      const list = variationsRef.current
+      const lookupId =
+        typeof targetVariationId === "string" && targetVariationId
+          ? targetVariationId
+          : activeVariationIdRef.current
+      const targetVariation = list.find(v => v.id === lookupId) || list[0]
+      if (!targetVariation) {
+        setExportError("No advertisement variation selected.")
+        return false
+      }
+
+      const seq = ++exportSeqRef.current
+      isExportingRef.current = true
+      setIsExporting(true)
+      setExportError(null)
+
+      try {
+        const outcome = await exportSingleVariation(
+          targetVariation,
+          list.length > 1
+        )
+        if (seq !== exportSeqRef.current) {
+          return false
+        }
+
+        if (!outcome.success) {
+          setExportError(outcome.error)
+          return false
+        }
+
+        setVariations(prev =>
+          prev.map(v =>
+            v.id === targetVariation.id
+              ? { ...v, lastExportResult: outcome.result }
+              : v
+          )
+        )
+        return true
+      } finally {
+        if (seq === exportSeqRef.current) {
+          isExportingRef.current = false
+          setIsExporting(false)
+        }
+      }
+    },
+    [exportSingleVariation]
+  )
+
+  const handleExportAllVariations = useCallback(async (): Promise<boolean> => {
+    if (isExportingRef.current) {
+      return false
+    }
+
+    const list = [...variationsRef.current]
+    if (list.length === 0) {
+      return false
+    }
+
+    const seq = ++exportSeqRef.current
+    isExportingRef.current = true
+    setIsExporting(true)
+    setExportError(null)
+
+    const results: BatchExportSummary["results"] = []
+    const exportMap = new Map<string, LastExportResult>()
+
+    try {
+      for (const variation of list) {
+        if (seq !== exportSeqRef.current) {
+          return false
+        }
+        const outcome = await exportSingleVariation(variation, true)
+        if (seq !== exportSeqRef.current) {
+          return false
+        }
+
+        if (outcome.success) {
+          exportMap.set(variation.id, outcome.result)
+          results.push({
+            variationId: variation.id,
+            variationName: variation.name,
+            success: true,
+            fileName: outcome.result.fileName
+          })
+        } else {
+          results.push({
+            variationId: variation.id,
+            variationName: variation.name,
+            success: false,
+            error: outcome.error
+          })
+        }
+      }
+
+      if (exportMap.size > 0) {
+        setVariations(prev =>
+          prev.map(v => {
+            const exported = exportMap.get(v.id)
+            return exported ? { ...v, lastExportResult: exported } : v
+          })
+        )
+      }
+
+      const exportedCount = results.filter(r => r.success).length
+      const failedCount = results.length - exportedCount
+      setLastBatchExportSummary({
+        exportedCount,
+        failedCount,
+        results,
+        exportedAt: new Date().toISOString()
+      })
+
+      if (failedCount > 0) {
+        const firstErr = results.find(r => !r.success)
+        setExportError(
+          `${failedCount} variation(s) failed to export${firstErr?.error ? `: ${firstErr.variationName} — ${firstErr.error}` : "."}`
+        )
+        return false
+      }
+
+      return true
+    } finally {
+      if (seq === exportSeqRef.current) {
+        isExportingRef.current = false
+        setIsExporting(false)
+      }
+    }
+  }, [exportSingleVariation])
 
   const handleNextStep = useCallback((): boolean => {
     if (currentStep === 1) {
@@ -1116,6 +2165,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       if (!generatedCopy) {
         const msg = "Please generate ad copy before proceeding to background generation."
         setCopyGenerationError(msg)
+        setCopyGenerationErrorDetails(null)
         setNavigationError(msg)
         return false
       }
@@ -1133,10 +2183,11 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       if (!res2.valid) {
         const msg = Object.values(res2.errors)[0]
         setCopyGenerationError(msg)
+        setCopyGenerationErrorDetails(null)
         setNavigationError(msg)
         return false
       }
-      setCopyGenerationError(null)
+      clearCopyErrorState()
       setNavigationError(null)
       setCurrentStep(3)
       return true
@@ -1161,12 +2212,14 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       if (!generatedCopy) {
         const msg = "Please generate ad copy before proceeding to composition."
         setCopyGenerationError(msg)
+        setCopyGenerationErrorDetails(null)
         setVisualGenerationError(msg)
         setNavigationError(msg)
         return false
       }
       const res3 = validateConfigStep3({
         backgroundPrompt: editableCopy.backgroundPrompt,
+        visualProvider,
         visualModel,
         negativePrompt,
         visualSeed
@@ -1182,6 +2235,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       if (!res2.valid) {
         const msg = Object.values(res2.errors)[0]
         setCopyGenerationError(msg)
+        setCopyGenerationErrorDetails(null)
         setVisualGenerationError(msg)
         setNavigationError(msg)
         return false
@@ -1201,7 +2255,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         setNavigationError(msg)
         return false
       }
-      setCopyGenerationError(null)
+      clearCopyErrorState()
       setVisualGenerationError(null)
       setNavigationError(null)
       setCurrentStep(4)
@@ -1216,6 +2270,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
 
     return true
   }, [
+    clearCopyErrorState,
     config,
     currentStep,
     editableCopy,
@@ -1226,6 +2281,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     selectedBackground,
     staleVisualAcknowledged,
     visualModel,
+    visualProvider,
     visualSeed
   ])
 
@@ -1274,6 +2330,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         if (!generatedCopy) {
           const msg = "Please generate ad copy before proceeding."
           setCopyGenerationError(msg)
+          setCopyGenerationErrorDetails(null)
           setNavigationError(msg)
           return false
         }
@@ -1281,6 +2338,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         if (!res2.valid) {
           const msg = Object.values(res2.errors)[0]
           setCopyGenerationError(msg)
+          setCopyGenerationErrorDetails(null)
           if (res2.errors.backgroundPrompt) {
             setVisualFieldErrors(prev => ({
               ...prev,
@@ -1290,7 +2348,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           setNavigationError(msg)
           return false
         }
-        setCopyGenerationError(null)
+        clearCopyErrorState()
         setNavigationError(null)
         setCurrentStep(3)
         return true
@@ -1314,11 +2372,13 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         if (!generatedCopy) {
           const msg = "Please generate ad copy before proceeding."
           setCopyGenerationError(msg)
+          setCopyGenerationErrorDetails(null)
           setNavigationError(msg)
           return false
         }
         const res3 = validateConfigStep3({
           backgroundPrompt: editableCopy.backgroundPrompt,
+          visualProvider,
           visualModel,
           negativePrompt,
           visualSeed
@@ -1334,6 +2394,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
         if (!res2.valid) {
           const msg = Object.values(res2.errors)[0]
           setCopyGenerationError(msg)
+          setCopyGenerationErrorDetails(null)
           setNavigationError(msg)
           return false
         }
@@ -1350,7 +2411,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
           setNavigationError(msg)
           return false
         }
-        setCopyGenerationError(null)
+        clearCopyErrorState()
         setVisualGenerationError(null)
         setNavigationError(null)
         setCurrentStep(4)
@@ -1360,6 +2421,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       return false
     },
     [
+      clearCopyErrorState,
       config,
       editableCopy,
       generatedCopy,
@@ -1369,24 +2431,41 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
       selectedBackground,
       staleVisualAcknowledged,
       visualModel,
+      visualProvider,
       visualSeed
     ]
   )
 
   const reset = useCallback(() => {
-    abortAndInvalidatePendingRequests()
+    productSelectionSeqRef.current++
+    logoSelectionSeqRef.current++
+    copyGenerationSeqRef.current++
+    visualGenerationSeqRef.current++
+    exportSeqRef.current++
+    isGeneratingCopyRef.current = false
+    isGeneratingVisualRef.current = false
+    isExportingRef.current = false
+    isCompositionCustomizedRef.current = false
     generatedCopyRef.current = null
+    if (visualAbortControllerRef.current) {
+      visualAbortControllerRef.current.abort()
+      visualAbortControllerRef.current = null
+    }
     setCurrentStep(1)
     setConfig(initialStudioConfig)
     setProductImage(initialAsset)
     setLogoImage(initialAsset)
     setValidationErrors({})
     setNavigationError(null)
+    setCopyProvider(resolvedDefaultCopyProvider)
+    setCopyModel(resolvedDefaultCopyModel)
     setGeneratedCopy(null)
-    setEditableCopy(initialEditableCopy)
+    setGeneratedCopyMeta(null)
+    setBackgroundPrompt(initialEditableCopy.backgroundPrompt)
     setIsGeneratingCopy(false)
-    setCopyGenerationError(null)
+    clearCopyErrorState()
     setIsCopyStale(false)
+    setVisualProvider(DEFAULT_VISUAL_PROVIDER)
     setVisualModel(DEFAULT_VISUAL_MODEL)
     setNegativePrompt("")
     setVisualSeed("")
@@ -1396,7 +2475,27 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     setVisualGenerationError(null)
     setVisualFieldErrors({})
     setStaleVisualAcknowledged(false)
-  }, [abortAndInvalidatePendingRequests])
+    setVariations([
+      createAdVariation({
+        id: "var-1",
+        name: "Variation 1 — Primary",
+        preset: "custom",
+        config: initialStudioConfig,
+        generatedCopy: null,
+        baseEditableCopy: initialEditableCopy,
+        badgeCustomized: false,
+        backgroundId: null,
+        overrideStyling: DEFAULT_COMPOSITION_STYLING,
+        preserveEmptyCopy: true
+      })
+    ])
+    setActiveVariationId("var-1")
+    setExportFormat(DEFAULT_EXPORT_FORMAT)
+    setExportQuality(DEFAULT_EXPORT_QUALITY)
+    setIsExporting(false)
+    setExportError(null)
+    setLastBatchExportSummary(null)
+  }, [clearCopyErrorState, resolvedDefaultCopyModel, resolvedDefaultCopyProvider])
 
   return {
     currentStep,
@@ -1406,12 +2505,17 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     validationErrors,
     navigationError,
     // Step 2 copy generation state
+    copyProvider,
+    copyModel,
     generatedCopy,
+    generatedCopyMeta,
     editableCopy,
     isGeneratingCopy,
     copyGenerationError,
+    copyGenerationErrorDetails,
     isCopyStale,
     // Step 3 visual generation state
+    visualProvider,
     visualModel,
     negativePrompt,
     visualSeed,
@@ -1426,6 +2530,22 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     isVisualFormatStale,
     isVisualStale,
     staleVisualAcknowledged,
+    // Step 4 multi-variation composition editing & export state
+    variations,
+    activeVariationId: activeVariation.id,
+    activeVariation,
+    activeVariationBackground,
+    compositionStyling,
+    editableBadgeText,
+    isBadgeCustomized,
+    compositionInput: compositionState.input,
+    compositionInputError: compositionState.error,
+    exportFormat,
+    exportQuality,
+    isExporting,
+    exportError,
+    lastExportResult,
+    lastBatchExportSummary,
     // Step 1 handlers
     handleConfigChange,
     handleProductImageSelect,
@@ -1434,6 +2554,8 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     handleLogoImageRemove,
     validateStep1,
     // Step 2 handlers
+    handleCopyProviderChange,
+    handleCopyModelChange,
     handleGenerateCopy,
     handleCopyFieldChange,
     handleSelectHeadlineAlternative,
@@ -1442,6 +2564,7 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     // Step 3 handlers
     handleGenerateVisual,
     handleBackgroundPromptChange,
+    handleVisualProviderChange,
     handleVisualModelChange,
     handleNegativePromptChange,
     handleVisualSeedChange,
@@ -1449,6 +2572,24 @@ export function useAdStudio(initialState?: Partial<AdStudioState>) {
     handleRevertPromptToSelected,
     handleAcknowledgeStaleVisual,
     validateStep3,
+    // Step 4 variation & composition & export handlers
+    handleSelectVariation,
+    handleGeneratePresetVariations,
+    handleAddVariation,
+    handleRenameVariation,
+    handleDeleteVariation,
+    handleRestoreVariation,
+    handleVariationBackgroundChange,
+    handleRegenerateVariationCopyAI,
+    handleCompositionStyleChange,
+    handleCompositionStylePatch,
+    handleEditableBadgeTextChange,
+    handleRestoreCopyFromGenerated,
+    handleResetCompositionStyling,
+    handleExportFormatChange,
+    handleExportQualityChange,
+    handleExportAd,
+    handleExportAllVariations,
     // Navigation & lifecycle
     handleNextStep,
     handlePrevStep,

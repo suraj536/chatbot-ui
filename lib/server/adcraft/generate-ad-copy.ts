@@ -3,6 +3,7 @@ import {
   AdGenerationRequest,
   GeneratedAdCopy,
   GeneratedAdCopySchema,
+  resolveDefaultGeminiModel,
   SUPPORTED_GEMINI_MODELS,
   SupportedGeminiModel
 } from "@/types/adcraft"
@@ -158,6 +159,730 @@ export interface GenerateAdCopyParams {
   apiKey: string
   modelId?: SupportedGeminiModel | string
   fetchFn?: typeof fetch
+  requestId?: string
+  timeoutMs?: number
+}
+
+const GEMINI_PROVIDER_NAME = "Google Gemini"
+export const DEFAULT_GEMINI_TIMEOUT_MS = 45000
+export const MIN_GEMINI_TIMEOUT_MS = 5000
+export const MAX_GEMINI_TIMEOUT_MS = 60000
+export const MAX_GEMINI_RETRY_ATTEMPTS = 2
+export const GEMINI_TOTAL_ATTEMPTS = 1 + MAX_GEMINI_RETRY_ATTEMPTS
+export const GEMINI_RETRY_BASE_DELAY_MS = 500
+export const GEMINI_RETRY_MAX_DELAY_MS = 2000
+export const MIN_GEMINI_RETRY_WINDOW_MS = 2000
+
+/**
+ * Returns true only for transient Gemini upstream HTTP statuses safe to retry.
+ */
+export function isRetryableGeminiHttpStatus(status: number): boolean {
+  return status === 500 || status === 503
+}
+
+/**
+ * Calculates exponential backoff delay with jitter bounded inside the remaining request deadline.
+ * Returns null if insufficient budget remains for backoff plus a viable retry attempt.
+ */
+export function calculateGeminiRetryDelayMs(
+  attempt: number,
+  remainingBudgetMs: number,
+  options?: {
+    baseDelayMs?: number
+    maxDelayMs?: number
+    minAttemptWindowMs?: number
+    randomFn?: () => number
+  }
+): number | null {
+  if (!Number.isFinite(remainingBudgetMs) || remainingBudgetMs <= 0) {
+    return null
+  }
+
+  const baseDelayMs = options?.baseDelayMs ?? GEMINI_RETRY_BASE_DELAY_MS
+  const maxDelayMs = options?.maxDelayMs ?? GEMINI_RETRY_MAX_DELAY_MS
+  const minAttemptWindowMs =
+    options?.minAttemptWindowMs ?? MIN_GEMINI_RETRY_WINDOW_MS
+  const randomFn = options?.randomFn ?? Math.random
+
+  const exponentialDelay = baseDelayMs * Math.pow(2, Math.max(0, attempt - 1))
+  const cappedDelay = Math.min(maxDelayMs, exponentialDelay)
+  const clampedRandom = Math.min(1, Math.max(0, randomFn()))
+  const jitteredDelay = Math.max(
+    0,
+    Math.round(cappedDelay * (0.5 + 0.5 * clampedRandom))
+  )
+
+  if (remainingBudgetMs - jitteredDelay < minAttemptWindowMs) {
+    return null
+  }
+
+  return jitteredDelay
+}
+
+export function sleepWithAbort(delayMs: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(createAbortError())
+  }
+  if (delayMs <= 0) {
+    return Promise.resolve()
+  }
+
+  return new Promise<void>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timerId)
+      reject(createAbortError())
+    }
+
+    const timerId = setTimeout(() => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener("abort", onAbort)
+      resolve()
+    }, delayMs)
+
+    signal.addEventListener("abort", onAbort, { once: true })
+  })
+}
+
+function classifyUpstreamHttpError(upstreamStatus: number, modelId: string) {
+  if (upstreamStatus === 429) {
+    return {
+      status: 429,
+      code: "RATE_LIMIT_EXCEEDED",
+      sanitizedMessage:
+        "Google Gemini rate limit reached or quota exhausted. Please check your account quota or try again later."
+    }
+  }
+  if (
+    upstreamStatus === 400 ||
+    upstreamStatus === 401 ||
+    upstreamStatus === 403
+  ) {
+    return {
+      status: 400,
+      code: "INVALID_API_KEY_OR_REQUEST",
+      sanitizedMessage:
+        "Invalid or unauthorized Google Gemini API request. Please verify your API key in profile settings."
+    }
+  }
+  if (upstreamStatus === 404) {
+    return {
+      status: 404,
+      code: "MODEL_NOT_AVAILABLE",
+      sanitizedMessage: `Selected Gemini model '${modelId}' is unavailable or not enabled for your API project. Please select another supported Gemini model.`
+    }
+  }
+  if (isRetryableGeminiHttpStatus(upstreamStatus)) {
+    return {
+      status: 502,
+      code: "UPSTREAM_SERVICE_UNAVAILABLE",
+      sanitizedMessage:
+        "Google Gemini service is temporarily unavailable. Please try again shortly."
+    }
+  }
+  return {
+    status: 502,
+    code: "UPSTREAM_API_ERROR",
+    sanitizedMessage:
+      "Google Gemini service is temporarily unavailable. Please try again shortly."
+  }
+}
+
+/**
+ * Resolves and clamps the Gemini copy-generation timeout within safe bounds.
+ */
+export function resolveGeminiTimeoutMs(overrideTimeoutMs?: number): number {
+  let rawTimeout = overrideTimeoutMs
+
+  if (rawTimeout === undefined && typeof process !== "undefined") {
+    const envValue = process.env?.ADCRAFT_GEMINI_TIMEOUT_MS
+    if (envValue !== undefined && envValue.trim() !== "") {
+      const parsed = Number(envValue)
+      if (Number.isFinite(parsed)) {
+        rawTimeout = parsed
+      }
+    }
+  }
+
+  if (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout)) {
+    return DEFAULT_GEMINI_TIMEOUT_MS
+  }
+
+  return Math.min(
+    MAX_GEMINI_TIMEOUT_MS,
+    Math.max(MIN_GEMINI_TIMEOUT_MS, Math.round(rawTimeout))
+  )
+}
+
+export interface GeminiStreamMetrics {
+  chunkCount: number
+  eventCount: number
+  thoughtPartCount: number
+  textPartCount: number
+  firstEventDurationMs?: number
+  streamDurationMs: number
+}
+
+export interface GeminiParsedStreamResult {
+  isSse: boolean
+  rawCandidateText?: string
+  blockReason?: string
+  streamError?: {
+    code?: number
+    status?: string
+    message?: string
+  }
+  hasMalformedPayload?: boolean
+  malformedErrorType?: "SSE_EVENT_JSON" | "SSE_TRAILING_DATA" | "NON_SSE_JSON"
+  metrics: GeminiStreamMetrics
+}
+
+function extractGeminiChunkSummary(payload: any): {
+  textSegments: string[]
+  thoughtPartCount: number
+  textPartCount: number
+  blockReason?: string
+  error?: { code?: number; status?: string; message?: string }
+} {
+  if (payload && typeof payload === "object" && payload.error) {
+    const errObj = payload.error
+    return {
+      textSegments: [],
+      thoughtPartCount: 0,
+      textPartCount: 0,
+      error: {
+        ...(typeof errObj?.code === "number" ? { code: errObj.code } : {}),
+        ...(typeof errObj?.status === "string"
+          ? { status: errObj.status }
+          : {}),
+        ...(typeof errObj?.message === "string"
+          ? { message: errObj.message }
+          : {})
+      }
+    }
+  }
+
+  const candidate = payload?.candidates?.[0]
+  const blockReason: string | undefined =
+    payload?.promptFeedback?.blockReason || candidate?.finishReason
+  const parts = candidate?.content?.parts
+
+  const textSegments: string[] = []
+  let thoughtPartCount = 0
+  let textPartCount = 0
+
+  if (Array.isArray(parts)) {
+    for (const part of parts) {
+      if (part?.thought) {
+        thoughtPartCount += 1
+        continue
+      }
+      if (typeof part?.text === "string") {
+        textPartCount += 1
+        textSegments.push(part.text)
+      }
+    }
+  }
+
+  return {
+    textSegments,
+    thoughtPartCount,
+    textPartCount,
+    ...(typeof blockReason === "string" ? { blockReason } : {})
+  }
+}
+
+/**
+ * Stateful, Edge-compatible incremental parser for Gemini `:streamGenerateContent?alt=sse`.
+ * Handles arbitrary chunk splits, CRLF/LF/CR endings, multi-event chunks,
+ * multi-line data fields, thought parts, provider error events, and trailing EOF buffers.
+ */
+export function createGeminiSseParser(streamStartedAt = Date.now()) {
+  let lineBuffer = ""
+  let rawTextBuffer = ""
+  let eventDataLines: string[] = []
+  let sawSseDirective = false
+  let chunkCount = 0
+  let eventCount = 0
+  let thoughtPartCount = 0
+  let textPartCount = 0
+  let firstEventDurationMs: number | undefined
+  let lastBlockReason: string | undefined
+  let streamError:
+    | { code?: number; status?: string; message?: string }
+    | undefined
+  let malformedType: "SSE_EVENT_JSON" | "SSE_TRAILING_DATA" | undefined
+  const textSegments: string[] = []
+
+  const dispatchBufferedEvent = () => {
+    if (eventDataLines.length === 0) {
+      return
+    }
+    const payloadText = eventDataLines.join("\n")
+    eventDataLines = []
+
+    const trimmed = payloadText.trim()
+    if (!trimmed || trimmed === "[DONE]") {
+      return
+    }
+
+    eventCount += 1
+    if (firstEventDurationMs === undefined) {
+      firstEventDurationMs = Math.max(0, Date.now() - streamStartedAt)
+    }
+
+    let parsed: any
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      malformedType = "SSE_EVENT_JSON"
+      return
+    }
+
+    const summary = extractGeminiChunkSummary(parsed)
+    if (summary.error) {
+      streamError = summary.error
+      return
+    }
+    if (summary.blockReason) {
+      lastBlockReason = summary.blockReason
+    }
+    thoughtPartCount += summary.thoughtPartCount
+    textPartCount += summary.textPartCount
+    if (summary.textSegments.length > 0) {
+      textSegments.push(...summary.textSegments)
+    }
+  }
+
+  const processLine = (line: string) => {
+    if (line === "") {
+      dispatchBufferedEvent()
+      return
+    }
+    if (line.startsWith(":")) {
+      sawSseDirective = true
+      return
+    }
+    if (line.startsWith("data:")) {
+      sawSseDirective = true
+      const value = line.startsWith("data: ") ? line.slice(6) : line.slice(5)
+      eventDataLines.push(value)
+      return
+    }
+    if (
+      line.startsWith("event:") ||
+      line.startsWith("id:") ||
+      line.startsWith("retry:")
+    ) {
+      sawSseDirective = true
+    }
+  }
+
+  const consumeBufferedLines = (flush: boolean) => {
+    let cursor = 0
+    while (cursor < lineBuffer.length) {
+      let newlineIdx = -1
+      let newlineWidth = 1
+
+      for (let i = cursor; i < lineBuffer.length; i++) {
+        const ch = lineBuffer[i]
+        if (ch === "\n") {
+          newlineIdx = i
+          newlineWidth = 1
+          break
+        }
+        if (ch === "\r") {
+          if (i === lineBuffer.length - 1) {
+            if (!flush) {
+              break
+            }
+            newlineIdx = i
+            newlineWidth = 1
+            break
+          }
+          newlineIdx = i
+          newlineWidth = lineBuffer[i + 1] === "\n" ? 2 : 1
+          break
+        }
+      }
+
+      if (newlineIdx === -1) {
+        break
+      }
+
+      const line = lineBuffer.slice(cursor, newlineIdx)
+      cursor = newlineIdx + newlineWidth
+      processLine(line)
+
+      if (malformedType || streamError) {
+        break
+      }
+    }
+
+    lineBuffer = lineBuffer.slice(cursor)
+  }
+
+  return {
+    pushText(chunkText: string, countChunk = true) {
+      if (countChunk) {
+        chunkCount += 1
+      }
+      if (!chunkText) return
+      rawTextBuffer += chunkText
+      lineBuffer += chunkText
+      consumeBufferedLines(false)
+    },
+
+    finish(expectSse: boolean): GeminiParsedStreamResult {
+      consumeBufferedLines(true)
+
+      if (!malformedType && !streamError && lineBuffer.length > 0) {
+        if (
+          sawSseDirective ||
+          expectSse ||
+          /^(?:data:|event:|id:|retry:|:)/.test(lineBuffer)
+        ) {
+          processLine(lineBuffer)
+          lineBuffer = ""
+        }
+      }
+
+      if (!malformedType && !streamError && eventDataLines.length > 0) {
+        dispatchBufferedEvent()
+      }
+
+      const streamDurationMs = Math.max(0, Date.now() - streamStartedAt)
+      const baseMetrics: GeminiStreamMetrics = {
+        chunkCount,
+        eventCount,
+        thoughtPartCount,
+        textPartCount,
+        ...(firstEventDurationMs !== undefined ? { firstEventDurationMs } : {}),
+        streamDurationMs
+      }
+
+      if (streamError) {
+        return {
+          isSse: true,
+          streamError,
+          metrics: baseMetrics
+        }
+      }
+
+      if (malformedType) {
+        return {
+          isSse: true,
+          hasMalformedPayload: true,
+          malformedErrorType: malformedType,
+          metrics: baseMetrics
+        }
+      }
+
+      if (sawSseDirective) {
+        return {
+          isSse: true,
+          rawCandidateText: textSegments.join(""),
+          ...(lastBlockReason ? { blockReason: lastBlockReason } : {}),
+          metrics: baseMetrics
+        }
+      }
+
+      if (expectSse) {
+        return {
+          isSse: true,
+          hasMalformedPayload: rawTextBuffer.trim().length > 0,
+          ...(rawTextBuffer.trim().length > 0
+            ? { malformedErrorType: "SSE_TRAILING_DATA" as const }
+            : {}),
+          rawCandidateText: "",
+          metrics: baseMetrics
+        }
+      }
+
+      // Non-SSE response (e.g. legacy JSON fallback or mocked JSON payload)
+      let parsedJson: any
+      try {
+        parsedJson = JSON.parse(rawTextBuffer)
+      } catch {
+        return {
+          isSse: false,
+          hasMalformedPayload: true,
+          malformedErrorType: "NON_SSE_JSON",
+          metrics: baseMetrics
+        }
+      }
+
+      const summary = extractGeminiChunkSummary(parsedJson)
+      if (summary.error) {
+        return {
+          isSse: false,
+          streamError: summary.error,
+          metrics: baseMetrics
+        }
+      }
+
+      return {
+        isSse: false,
+        rawCandidateText: summary.textSegments.join(""),
+        ...(summary.blockReason ? { blockReason: summary.blockReason } : {}),
+        metrics: {
+          ...baseMetrics,
+          eventCount: 1,
+          thoughtPartCount: summary.thoughtPartCount,
+          textPartCount: summary.textPartCount
+        }
+      }
+    },
+
+    shouldStopEarly(): boolean {
+      return Boolean(malformedType || streamError)
+    }
+  }
+}
+
+function decodeUtf8Fallback(bytes: Uint8Array): string {
+  if (typeof Buffer !== "undefined") {
+    return Buffer.from(bytes).toString("utf-8")
+  }
+  let out = ""
+  for (let i = 0; i < bytes.length; i++) {
+    out += String.fromCharCode(bytes[i])
+  }
+  return out
+}
+
+async function readAndParseSuccessStream(
+  response: Response,
+  signal: AbortSignal,
+  streamStartedAt: number
+): Promise<GeminiParsedStreamResult> {
+  if (signal.aborted) {
+    throw createAbortError()
+  }
+
+  const contentType =
+    response.headers?.get?.("content-type")?.toLowerCase() || ""
+  const expectSse = contentType.includes("text/event-stream")
+  const parser = createGeminiSseParser(streamStartedAt)
+
+  const bodyStream = response.body as ReadableStream<Uint8Array> | null | undefined
+  if (!bodyStream || typeof bodyStream.getReader !== "function") {
+    const rawText = await readResponseTextWithAbort(response, signal)
+    parser.pushText(rawText, rawText.length > 0)
+    return parser.finish(expectSse)
+  }
+
+  const reader = bodyStream.getReader()
+  const decoder =
+    typeof TextDecoder !== "undefined" ? new TextDecoder("utf-8") : null
+
+  let onAbortHandler: (() => void) | undefined
+  const abortPromise = new Promise<never>((_resolve, reject) => {
+    onAbortHandler = () => {
+      Promise.resolve(reader.cancel()).catch(() => {})
+      reject(createAbortError())
+    }
+    signal.addEventListener("abort", onAbortHandler, { once: true })
+  })
+
+  try {
+    while (true) {
+      if (signal.aborted) {
+        throw createAbortError()
+      }
+
+      const { done, value } = await Promise.race([
+        reader.read(),
+        abortPromise
+      ])
+
+      if (done) {
+        const trailingText = decoder ? decoder.decode() : ""
+        if (trailingText) {
+          parser.pushText(trailingText, false)
+        }
+        break
+      }
+
+      if (value) {
+        const decoded =
+          typeof value === "string"
+            ? value
+            : decoder
+              ? decoder.decode(value, { stream: true })
+              : decodeUtf8Fallback(value)
+        parser.pushText(decoded, true)
+        if (parser.shouldStopEarly()) {
+          Promise.resolve(reader.cancel()).catch(() => {})
+          break
+        }
+      }
+    }
+
+    return parser.finish(expectSse)
+  } finally {
+    if (onAbortHandler) {
+      signal.removeEventListener("abort", onAbortHandler)
+    }
+    try {
+      reader.releaseLock()
+    } catch {
+      // Lock may already be released after cancel/close
+    }
+  }
+}
+
+function createAbortError(message = "The operation was aborted."): Error {
+  const err = new Error(message)
+  err.name = "AbortError"
+  return err
+}
+
+export function readResponseTextWithAbort(
+  response: Response,
+  signal: AbortSignal
+): Promise<string> {
+  if (signal.aborted) {
+    return Promise.reject(createAbortError())
+  }
+
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      reject(createAbortError())
+    }
+
+    signal.addEventListener("abort", onAbort, { once: true })
+
+    Promise.resolve(response.text()).then(
+      text => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(text)
+      },
+      err => {
+        signal.removeEventListener("abort", onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
+export function createCorrelationId(): string {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
+    return globalThis.crypto.randomUUID()
+  }
+  return `req-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+export function sanitizeDiagnosticText(
+  value: unknown,
+  options?: {
+    secrets?: string[]
+    maxLength?: number
+    stripUrls?: boolean
+  }
+): string | undefined {
+  if (typeof value !== "string") return undefined
+  let text = value.replace(/[\r\n\t]+/g, " ").trim()
+  if (!text) return undefined
+
+  for (const secret of options?.secrets || []) {
+    if (secret && secret.trim().length >= 4) {
+      text = text.split(secret.trim()).join("[REDACTED]")
+    }
+  }
+
+  if (options?.stripUrls) {
+    text = text.replace(/https?:\/\/[^\s]+/gi, "[REDACTED_URL]")
+  } else {
+    text = text.replace(
+      /([?&](?:key|api_key|apikey|token|access_token)=)[^&\s]+/gi,
+      "$1[REDACTED]"
+    )
+  }
+
+  text = text
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .replace(/AIza[0-9A-Za-z\-_]{10,}/g, "[REDACTED_KEY]")
+    .replace(
+      /(x-goog-api-key|authorization|api[_-]?key)\s*[:=]\s*[^\s,;]+/gi,
+      "$1=[REDACTED]"
+    )
+
+  const maxLength = options?.maxLength ?? 150
+  if (text.length > maxLength) {
+    return `${text.slice(0, maxLength - 3)}...`
+  }
+  return text
+}
+
+export function extractSafeNetworkError(err: any, secretToRedact: string) {
+  const errorName =
+    typeof err?.name === "string" && err.name.trim() ? err.name : "Error"
+  const errorMessage =
+    sanitizeDiagnosticText(err?.message, {
+      secrets: [secretToRedact],
+      maxLength: 150,
+      stripUrls: true
+    }) || "Network error"
+
+  const rawCause = err?.cause
+  const nestedCause = rawCause?.cause
+  const firstAggregateError = Array.isArray(rawCause?.errors)
+    ? rawCause.errors[0]
+    : undefined
+  const causeWithCode =
+    rawCause &&
+    (rawCause.code || rawCause.errno !== undefined || rawCause.syscall)
+      ? rawCause
+      : nestedCause &&
+          (nestedCause.code ||
+            nestedCause.errno !== undefined ||
+            nestedCause.syscall)
+        ? nestedCause
+        : firstAggregateError
+
+  return {
+    errorName,
+    errorMessage,
+    ...(typeof causeWithCode?.code === "string"
+      ? { causeCode: causeWithCode.code }
+      : {}),
+    ...(typeof causeWithCode?.errno === "number" ||
+    typeof causeWithCode?.errno === "string"
+      ? { causeErrno: causeWithCode.errno }
+      : {}),
+    ...(typeof causeWithCode?.syscall === "string"
+      ? { causeSyscall: causeWithCode.syscall }
+      : {})
+  }
+}
+
+/**
+ * Returns model-specific thinkingConfig compatible with each Gemini model family.
+ * - Gemini 3.x: low thinkingLevel for fast structured JSON generation
+ * - gemini-2.5-flash: thinkingBudget: 0 to disable thinking overhead
+ * - gemini-2.5-pro and legacy 2.0 models: omitted safely
+ */
+export function resolveGeminiThinkingConfig(
+  modelId: SupportedGeminiModel | string
+): Record<string, unknown> | undefined {
+  if (modelId.startsWith("gemini-3")) {
+    return {
+      thinkingLevel: "low"
+    }
+  }
+  if (modelId === "gemini-2.5-flash") {
+    return {
+      thinkingBudget: 0
+    }
+  }
+  return undefined
 }
 
 /**
@@ -166,9 +891,13 @@ export interface GenerateAdCopyParams {
 export async function generateAdvertisingCopy({
   request,
   apiKey,
-  modelId = "gemini-2.0-flash",
-  fetchFn
+  modelId = resolveDefaultGeminiModel(),
+  fetchFn,
+  requestId,
+  timeoutMs
 }: GenerateAdCopyParams): Promise<GeneratedAdCopy> {
+  const correlationId = requestId || createCorrelationId()
+  const startedAt = Date.now()
   const activeFetch =
     fetchFn ||
     (typeof fetch !== "undefined" ? fetch : (globalThis as any).fetch)
@@ -192,6 +921,13 @@ export async function generateAdvertisingCopy({
   const systemInstruction = buildAdCopySystemInstruction()
   const userPrompt = buildAdCopyUserPrompt(request)
 
+  const thinkingConfig = resolveGeminiThinkingConfig(modelId)
+  const generationConfig: Record<string, any> = {
+    temperature: 0.4,
+    responseMimeType: "application/json",
+    ...(thinkingConfig ? { thinkingConfig } : {})
+  }
+
   const requestBody = {
     contents: [
       {
@@ -202,106 +938,407 @@ export async function generateAdvertisingCopy({
     systemInstruction: {
       parts: [{ text: systemInstruction }]
     },
-    generationConfig: {
-      temperature: 0.4,
-      responseMimeType: "application/json"
-    }
+    generationConfig
   }
 
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:generateContent`
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse`
 
+  const effectiveTimeoutMs = resolveGeminiTimeoutMs(timeoutMs)
+  const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000))
+  const deadlineAt = startedAt + effectiveTimeoutMs
   const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 20000) // 20s timeout
+  let timedOut = false
+  const timeoutId = setTimeout(() => {
+    timedOut = true
+    controller.abort()
+  }, effectiveTimeoutMs)
 
-  let response: Response
+  let response!: Response
+  let successfulAttempt = 1
+  let successfulHeadersDurationMs = 0
+  let successfulAttemptDurationMs = 0
+  let successfulStream!: GeminiParsedStreamResult
 
   try {
-    response = await activeFetch(endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-goog-api-key": apiKey
-      },
-      body: JSON.stringify(requestBody),
-      signal: controller.signal
-    })
-  } catch (err: any) {
-    clearTimeout(timeoutId)
-    if (err?.name === "AbortError") {
-      throw new AdCopyGenerationError(
-        "Gemini API request timed out after 20 seconds. Please try again.",
-        504,
-        "TIMEOUT"
-      )
+    for (let attempt = 1; attempt <= GEMINI_TOTAL_ATTEMPTS; attempt++) {
+      const attemptStartedAt = Date.now()
+      if (timedOut || controller.signal.aborted || attemptStartedAt >= deadlineAt) {
+        console.error("AdCraft Gemini timeout:", {
+          requestId: correlationId,
+          provider: GEMINI_PROVIDER_NAME,
+          modelId,
+          attempt,
+          maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+          errorCategory: "TIMEOUT",
+          upstreamStatus: null,
+          mappedStatus: 504,
+          durationMs: attemptStartedAt - startedAt,
+          attemptDurationMs: 0,
+          timeoutMs: effectiveTimeoutMs,
+          phase: "preflight",
+          errorName: "AbortError"
+        })
+        throw new AdCopyGenerationError(
+          `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
+          504,
+          "TIMEOUT"
+        )
+      }
+
+      try {
+        response = await activeFetch(endpoint, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey
+          },
+          body: JSON.stringify(requestBody),
+          signal: controller.signal
+        })
+      } catch (err: any) {
+        const now = Date.now()
+        const durationMs = now - startedAt
+        const attemptDurationMs = now - attemptStartedAt
+        if (timedOut || err?.name === "AbortError") {
+          console.error("AdCraft Gemini timeout:", {
+            requestId: correlationId,
+            provider: GEMINI_PROVIDER_NAME,
+            modelId,
+            attempt,
+            maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+            errorCategory: "TIMEOUT",
+            upstreamStatus: null,
+            mappedStatus: 504,
+            durationMs,
+            attemptDurationMs,
+            timeoutMs: effectiveTimeoutMs,
+            phase: "fetch",
+            errorName: typeof err?.name === "string" ? err.name : "AbortError"
+          })
+          throw new AdCopyGenerationError(
+            `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
+            504,
+            "TIMEOUT"
+          )
+        }
+
+        const networkMeta = extractSafeNetworkError(err, apiKey)
+        console.error("AdCraft Gemini network failure:", {
+          requestId: correlationId,
+          provider: GEMINI_PROVIDER_NAME,
+          modelId,
+          attempt,
+          maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+          errorCategory: "UPSTREAM_NETWORK_ERROR",
+          upstreamStatus: null,
+          mappedStatus: 502,
+          durationMs,
+          attemptDurationMs,
+          ...networkMeta
+        })
+
+        throw new AdCopyGenerationError(
+          `Failed to connect to Google Gemini API: ${networkMeta.errorMessage}`,
+          502,
+          "UPSTREAM_NETWORK_ERROR"
+        )
+      }
+
+      const headersReceivedAt = Date.now()
+      const headersDurationMs = Math.max(0, headersReceivedAt - attemptStartedAt)
+
+      const handleUpstreamFailureOrRetry = async (failure: {
+        upstreamStatus: number
+        statusText?: string
+        upstreamErrorStatus?: unknown
+        rawProviderMessage?: unknown
+        bodyDurationMs?: number
+        streamMetrics?: GeminiStreamMetrics
+        source: "http" | "sse_error"
+      }) => {
+        const { status, code, sanitizedMessage } = classifyUpstreamHttpError(
+          failure.upstreamStatus,
+          modelId
+        )
+        const sanitizedProviderMessage =
+          sanitizeDiagnosticText(failure.rawProviderMessage, {
+            secrets: [apiKey, request.productDescription, request.productName],
+            maxLength: 200,
+            stripUrls: true
+          }) || "No details"
+
+        const now = Date.now()
+        const remainingBudgetMs = Math.max(0, deadlineAt - now)
+        const isRetryableStatus = isRetryableGeminiHttpStatus(
+          failure.upstreamStatus
+        )
+        const hasAttemptsRemaining = attempt < GEMINI_TOTAL_ATTEMPTS
+        const retryDelayMs =
+          isRetryableStatus && hasAttemptsRemaining
+            ? calculateGeminiRetryDelayMs(attempt, remainingBudgetMs)
+            : null
+        const willRetry = retryDelayMs !== null
+
+        console.error("Upstream Gemini API error encountered:", {
+          requestId: correlationId,
+          provider: GEMINI_PROVIDER_NAME,
+          modelId,
+          attempt,
+          maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+          source: failure.source,
+          willRetry,
+          ...(willRetry ? { retryDelayMs } : {}),
+          ...(!willRetry && isRetryableStatus && hasAttemptsRemaining
+            ? { retrySkippedReason: "insufficient_budget" }
+            : {}),
+          remainingBudgetMs,
+          errorCategory: code,
+          upstreamStatus: failure.upstreamStatus,
+          ...(failure.statusText !== undefined
+            ? { statusText: failure.statusText }
+            : {}),
+          upstreamErrorStatus:
+            typeof failure.upstreamErrorStatus === "string"
+              ? failure.upstreamErrorStatus.slice(0, 64)
+              : undefined,
+          mappedStatus: status,
+          durationMs: now - startedAt,
+          attemptDurationMs: now - attemptStartedAt,
+          headersDurationMs,
+          ...(failure.bodyDurationMs !== undefined
+            ? { bodyDurationMs: failure.bodyDurationMs }
+            : {}),
+          ...(failure.streamMetrics ? failure.streamMetrics : {}),
+          errorName: "UpstreamHttpError",
+          code,
+          providerMessage: sanitizedProviderMessage
+        })
+
+        if (!willRetry) {
+          throw new AdCopyGenerationError(sanitizedMessage, status, code)
+        }
+
+        try {
+          await sleepWithAbort(retryDelayMs, controller.signal)
+        } catch (err: any) {
+          const abortNow = Date.now()
+          if (timedOut || err?.name === "AbortError") {
+            console.error("AdCraft Gemini timeout:", {
+              requestId: correlationId,
+              provider: GEMINI_PROVIDER_NAME,
+              modelId,
+              attempt,
+              maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+              errorCategory: "TIMEOUT",
+              upstreamStatus: failure.upstreamStatus,
+              mappedStatus: 504,
+              durationMs: abortNow - startedAt,
+              attemptDurationMs: abortNow - attemptStartedAt,
+              headersDurationMs,
+              timeoutMs: effectiveTimeoutMs,
+              phase: "retry_backoff",
+              errorName: typeof err?.name === "string" ? err.name : "AbortError"
+            })
+            throw new AdCopyGenerationError(
+              `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
+              504,
+              "TIMEOUT"
+            )
+          }
+          throw err
+        }
+      }
+
+      if (!response.ok) {
+        let errorResponseText = ""
+        try {
+          errorResponseText = await readResponseTextWithAbort(
+            response,
+            controller.signal
+          )
+        } catch (err: any) {
+          const now = Date.now()
+          const durationMs = now - startedAt
+          const attemptDurationMs = now - attemptStartedAt
+          const bodyDurationMs = Math.max(0, now - headersReceivedAt)
+          if (timedOut || err?.name === "AbortError") {
+            console.error("AdCraft Gemini timeout:", {
+              requestId: correlationId,
+              provider: GEMINI_PROVIDER_NAME,
+              modelId,
+              attempt,
+              maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+              errorCategory: "TIMEOUT",
+              upstreamStatus: response?.status ?? null,
+              mappedStatus: 504,
+              durationMs,
+              attemptDurationMs,
+              headersDurationMs,
+              bodyDurationMs,
+              timeoutMs: effectiveTimeoutMs,
+              phase: "response_body",
+              errorName: typeof err?.name === "string" ? err.name : "AbortError"
+            })
+            throw new AdCopyGenerationError(
+              `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
+              504,
+              "TIMEOUT"
+            )
+          }
+
+          const networkMeta = extractSafeNetworkError(err, apiKey)
+          console.error("AdCraft Gemini response read failure:", {
+            requestId: correlationId,
+            provider: GEMINI_PROVIDER_NAME,
+            modelId,
+            attempt,
+            maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+            errorCategory: "UPSTREAM_NETWORK_ERROR",
+            upstreamStatus: response?.status ?? null,
+            mappedStatus: 502,
+            durationMs,
+            attemptDurationMs,
+            headersDurationMs,
+            bodyDurationMs,
+            ...networkMeta
+          })
+
+          throw new AdCopyGenerationError(
+            `Failed to read response body from Google Gemini API: ${networkMeta.errorMessage}`,
+            502,
+            "UPSTREAM_NETWORK_ERROR"
+          )
+        }
+
+        const bodyDurationMs = Math.max(0, Date.now() - headersReceivedAt)
+        let errorJson: any = null
+        try {
+          errorJson = JSON.parse(errorResponseText)
+        } catch {
+          errorJson = null
+        }
+
+        const errorNode = Array.isArray(errorJson)
+          ? errorJson[0]?.error
+          : errorJson?.error
+        await handleUpstreamFailureOrRetry({
+          upstreamStatus: response.status,
+          statusText: response.statusText,
+          upstreamErrorStatus: errorNode?.status,
+          rawProviderMessage:
+            errorNode?.message ??
+            errorJson?.message ??
+            (!errorJson && errorResponseText ? errorResponseText : undefined),
+          bodyDurationMs,
+          source: "http"
+        })
+        continue
+      }
+
+      let parsedStream: GeminiParsedStreamResult
+      try {
+        parsedStream = await readAndParseSuccessStream(
+          response,
+          controller.signal,
+          headersReceivedAt
+        )
+      } catch (err: any) {
+        const now = Date.now()
+        const durationMs = now - startedAt
+        const attemptDurationMs = now - attemptStartedAt
+        const streamDurationMs = Math.max(0, now - headersReceivedAt)
+        if (timedOut || err?.name === "AbortError") {
+          console.error("AdCraft Gemini timeout:", {
+            requestId: correlationId,
+            provider: GEMINI_PROVIDER_NAME,
+            modelId,
+            attempt,
+            maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+            errorCategory: "TIMEOUT",
+            upstreamStatus: response?.status ?? null,
+            mappedStatus: 504,
+            durationMs,
+            attemptDurationMs,
+            headersDurationMs,
+            streamDurationMs,
+            timeoutMs: effectiveTimeoutMs,
+            phase: "response_body",
+            errorName: typeof err?.name === "string" ? err.name : "AbortError"
+          })
+          throw new AdCopyGenerationError(
+            `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
+            504,
+            "TIMEOUT"
+          )
+        }
+
+        const networkMeta = extractSafeNetworkError(err, apiKey)
+        console.error("AdCraft Gemini response read failure:", {
+          requestId: correlationId,
+          provider: GEMINI_PROVIDER_NAME,
+          modelId,
+          attempt,
+          maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+          errorCategory: "UPSTREAM_NETWORK_ERROR",
+          upstreamStatus: response?.status ?? null,
+          mappedStatus: 502,
+          durationMs,
+          attemptDurationMs,
+          headersDurationMs,
+          streamDurationMs,
+          ...networkMeta
+        })
+
+        throw new AdCopyGenerationError(
+          `Failed to read response body from Google Gemini API: ${networkMeta.errorMessage}`,
+          502,
+          "UPSTREAM_NETWORK_ERROR"
+        )
+      }
+
+      if (parsedStream.streamError) {
+        const upstreamErrStatus =
+          typeof parsedStream.streamError.code === "number"
+            ? parsedStream.streamError.code
+            : 502
+        await handleUpstreamFailureOrRetry({
+          upstreamStatus: upstreamErrStatus,
+          upstreamErrorStatus: parsedStream.streamError.status,
+          rawProviderMessage: parsedStream.streamError.message,
+          streamMetrics: parsedStream.metrics,
+          source: "sse_error"
+        })
+        continue
+      }
+
+      successfulAttempt = attempt
+      successfulHeadersDurationMs = headersDurationMs
+      successfulAttemptDurationMs = Math.max(0, Date.now() - attemptStartedAt)
+      successfulStream = parsedStream
+      break
     }
-    throw new AdCopyGenerationError(
-      `Failed to connect to Google Gemini API: ${err.message || "Network error"}`,
-      502,
-      "UPSTREAM_NETWORK_ERROR"
-    )
   } finally {
     clearTimeout(timeoutId)
   }
 
-  let responseText: string
-  try {
-    responseText = await response.text()
-  } catch (err: any) {
-    throw new AdCopyGenerationError(
-      `Failed to read response body from Google Gemini API: ${err?.message || "Unknown error"}`,
-      502,
-      "UPSTREAM_NETWORK_ERROR"
-    )
-  }
-
-  let data: any = null
-  try {
-    data = JSON.parse(responseText)
-  } catch {
-    data = null
-  }
-
-  if (!response.ok) {
-    let status = 502
-    let code = "UPSTREAM_API_ERROR"
-    let sanitizedMessage =
-      "Google Gemini service is temporarily unavailable. Please try again shortly."
-
-    if (response.status === 429) {
-      status = 429
-      code = "RATE_LIMIT_EXCEEDED"
-      sanitizedMessage =
-        "Google Gemini rate limit reached or quota exhausted. Please check your account quota or try again later."
-    } else if (
-      response.status === 400 ||
-      response.status === 401 ||
-      response.status === 403
-    ) {
-      status = 400
-      code = "INVALID_API_KEY_OR_REQUEST"
-      sanitizedMessage =
-        "Invalid or unauthorized Google Gemini API request. Please verify your API key in profile settings."
-    } else if (response.status === 500 || response.status === 503) {
-      status = 502
-      code = "UPSTREAM_SERVICE_UNAVAILABLE"
-      sanitizedMessage =
-        "Google Gemini service is temporarily unavailable. Please try again shortly."
-    }
-
-    console.error("Upstream Gemini API error encountered:", {
-      status: response.status,
-      statusText: response.statusText,
-      code,
-      providerMessage: data?.error?.message ? String(data.error.message).slice(0, 150) : "No details"
-    })
-
-    throw new AdCopyGenerationError(sanitizedMessage, status, code)
-  }
-
-  if (!data) {
+  if (successfulStream.hasMalformedPayload) {
     console.error("Gemini returned non-JSON response:", {
-      status: response.status,
-      snippet: responseText?.slice(0, 150)
+      requestId: correlationId,
+      provider: GEMINI_PROVIDER_NAME,
+      modelId,
+      attempt: successfulAttempt,
+      maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+      errorCategory: "MALFORMED_AI_RESPONSE",
+      upstreamStatus: response.status,
+      mappedStatus: 502,
+      durationMs: Date.now() - startedAt,
+      attemptDurationMs: successfulAttemptDurationMs,
+      headersDurationMs: successfulHeadersDurationMs,
+      ...successfulStream.metrics,
+      streamMode: successfulStream.isSse ? "sse" : "json",
+      malformedErrorType: successfulStream.malformedErrorType,
+      errorName: "MalformedResponseError",
+      status: response.status
     })
     throw new AdCopyGenerationError(
       "Gemini returned an invalid or unparseable response. Please try again.",
@@ -310,14 +1347,32 @@ export async function generateAdvertisingCopy({
     )
   }
 
-  const rawCandidateText = data?.candidates?.[0]?.content?.parts?.[0]?.text
+  const rawCandidateText = successfulStream.rawCandidateText
 
   if (!rawCandidateText) {
-    const blockReason =
-      data?.promptFeedback?.blockReason ||
-      data?.candidates?.[0]?.finishReason ||
-      "UNKNOWN"
-    console.error("Gemini returned no content candidate:", { blockReason })
+    const blockReason = successfulStream.blockReason || "UNKNOWN"
+    console.error("Gemini returned no content candidate:", {
+      requestId: correlationId,
+      provider: GEMINI_PROVIDER_NAME,
+      modelId,
+      attempt: successfulAttempt,
+      maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+      errorCategory: "EMPTY_CANDIDATE",
+      upstreamStatus: response.status,
+      mappedStatus: 502,
+      durationMs: Date.now() - startedAt,
+      attemptDurationMs: successfulAttemptDurationMs,
+      headersDurationMs: successfulHeadersDurationMs,
+      ...successfulStream.metrics,
+      streamMode: successfulStream.isSse ? "sse" : "json",
+      errorName: "EmptyCandidateError",
+      blockReason:
+        sanitizeDiagnosticText(String(blockReason), {
+          secrets: [apiKey],
+          maxLength: 64,
+          stripUrls: true
+        }) || "UNKNOWN"
+    })
     throw new AdCopyGenerationError(
       `Gemini returned no content. Finish reason: ${blockReason}`,
       502,
@@ -325,7 +1380,33 @@ export async function generateAdvertisingCopy({
     )
   }
 
-  const parsed = cleanAndParseGeminiJson(rawCandidateText)
+  let parsed: any
+  try {
+    parsed = cleanAndParseGeminiJson(rawCandidateText)
+  } catch (err: any) {
+    const errCategory =
+      err instanceof AdCopyGenerationError ? err.code : "MALFORMED_AI_RESPONSE"
+    const mappedStatus =
+      err instanceof AdCopyGenerationError ? err.status : 502
+    console.error("AdCraft Gemini candidate JSON parse failed:", {
+      requestId: correlationId,
+      provider: GEMINI_PROVIDER_NAME,
+      modelId,
+      attempt: successfulAttempt,
+      maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+      errorCategory: errCategory,
+      upstreamStatus: response.status,
+      mappedStatus,
+      durationMs: Date.now() - startedAt,
+      attemptDurationMs: successfulAttemptDurationMs,
+      headersDurationMs: successfulHeadersDurationMs,
+      ...successfulStream.metrics,
+      streamMode: successfulStream.isSse ? "sse" : "json",
+      errorName:
+        typeof err?.name === "string" ? err.name : "AdCopyGenerationError"
+    })
+    throw err
+  }
 
   const validationResult = GeneratedAdCopySchema.safeParse(parsed)
 
@@ -333,13 +1414,49 @@ export async function generateAdvertisingCopy({
     const issueSummary = validationResult.error.issues
       .map(i => `${i.path.join(".")}: ${i.message}`)
       .join("; ")
-    console.error("Gemini output schema validation failed:", issueSummary)
+    const failedFields = validationResult.error.issues.map(i => ({
+      field: i.path.join(".") || "root",
+      code: i.code
+    }))
+    console.error("Gemini output schema validation failed:", {
+      requestId: correlationId,
+      provider: GEMINI_PROVIDER_NAME,
+      modelId,
+      attempt: successfulAttempt,
+      maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+      errorCategory: "SCHEMA_VALIDATION_ERROR",
+      upstreamStatus: response.status,
+      mappedStatus: 502,
+      durationMs: Date.now() - startedAt,
+      attemptDurationMs: successfulAttemptDurationMs,
+      headersDurationMs: successfulHeadersDurationMs,
+      ...successfulStream.metrics,
+      streamMode: successfulStream.isSse ? "sse" : "json",
+      errorName: "ZodValidationError",
+      issueCount: failedFields.length,
+      failedFields
+    })
     throw new AdCopyGenerationError(
       `Gemini response failed ad copy schema validation: ${issueSummary}`,
       502,
       "SCHEMA_VALIDATION_ERROR"
     )
   }
+
+  console.info("AdCraft Gemini copy completed:", {
+    requestId: correlationId,
+    provider: GEMINI_PROVIDER_NAME,
+    modelId,
+    attempt: successfulAttempt,
+    maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+    upstreamStatus: response.status,
+    mappedStatus: 200,
+    durationMs: Date.now() - startedAt,
+    attemptDurationMs: successfulAttemptDurationMs,
+    headersDurationMs: successfulHeadersDurationMs,
+    ...successfulStream.metrics,
+    streamMode: successfulStream.isSse ? "sse" : "json"
+  })
 
   return validationResult.data
 }

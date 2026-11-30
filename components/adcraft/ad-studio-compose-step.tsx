@@ -1,0 +1,1236 @@
+"use client"
+
+import React, { FC, useRef } from "react"
+import {
+  AD_FORMATS,
+  AdCompositionInput,
+  AdCompositionStyling,
+  AdVariation,
+  AdVariationPresetKey,
+  CopyProvider,
+  GeneratedAdCopy
+} from "@/types/adcraft"
+import {
+  AdExportFormat,
+  AdStudioAsset,
+  AdStudioConfig,
+  BatchExportSummary,
+  EditableAdCopy,
+  GeneratedBackgroundItem,
+  LastExportResult
+} from "@/lib/adcraft/use-ad-studio"
+import {
+  deriveReadableCtaTextColor,
+  getCompositionContrastWarning
+} from "@/lib/adcraft/composition-helpers"
+import { AdCanvasPreview } from "./ad-canvas-preview"
+import { AdVariationManager } from "./ad-variation-manager"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Badge } from "@/components/ui/badge"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle
+} from "@/components/ui/card"
+import {
+  IconAlertCircle,
+  IconArrowLeft,
+  IconCheck,
+  IconDownload,
+  IconLayout,
+  IconLoader2,
+  IconPalette,
+  IconPhoto,
+  IconRefresh,
+  IconRestore,
+  IconTypography
+} from "@tabler/icons-react"
+import { cn } from "@/lib/utils"
+
+export interface AdStudioComposeStepProps {
+  config: AdStudioConfig
+  generatedCopy: GeneratedAdCopy | null
+  editableCopy: EditableAdCopy
+  editableBadgeText: string
+  productImage: AdStudioAsset
+  logoImage: AdStudioAsset
+  compositionStyling: AdCompositionStyling
+  compositionInput: AdCompositionInput | null
+  compositionInputError: string | null
+  exportFormat: AdExportFormat
+  exportQuality: number
+  isExporting: boolean
+  exportError: string | null
+  lastExportResult: LastExportResult | null
+  showInlinePreview?: boolean
+  variations?: AdVariation[]
+  activeVariationId?: string
+  activeVariationName?: string
+  generatedBackgrounds?: GeneratedBackgroundItem[]
+  selectedBackground?: GeneratedBackgroundItem | null
+  lastBatchExportSummary?: BatchExportSummary | null
+  copyProvider?: CopyProvider
+  copyModel?: string
+  isGeneratingCopy?: boolean
+  copyGenerationError?: string | null
+  onCopyFieldChange: (field: keyof EditableAdCopy, value: string) => void
+  onSelectHeadlineAlternative?: (headline: string) => void
+  onSelectCopyAlternative?: (primaryText: string) => void
+  onEditableBadgeTextChange: (value: string) => void
+  onStyleChange: <K extends keyof AdCompositionStyling>(
+    field: K,
+    value: AdCompositionStyling[K]
+  ) => void
+  onStylePatch: (patch: Partial<AdCompositionStyling>) => void
+  onProductImageSelect?: (file: File) => Promise<boolean>
+  onRestoreCopyFromGenerated: () => void
+  onResetCompositionStyling: () => void
+  onExportFormatChange: (format: AdExportFormat) => void
+  onExportQualityChange: (quality: number) => void
+  onExportAd: (targetVariationId?: string) => Promise<boolean>
+  onSelectVariation?: (variationId: string) => void
+  onGeneratePresetVariations?: () => void
+  onAddVariation?: (mode?: AdVariationPresetKey | "duplicate") => string | null
+  onRenameVariation?: (variationId: string, name: string) => boolean
+  onDeleteVariation?: (variationId: string) => boolean
+  onRestoreVariation?: (variationId: string) => void
+  onVariationBackgroundChange?: (
+    variationId: string,
+    backgroundId: string | null
+  ) => void
+  onRegenerateVariationCopyAI?: () => Promise<boolean>
+  onExportAllVariations?: () => Promise<boolean>
+  onPrevStep: () => void
+}
+
+const TEXT_PLACEMENT_OPTIONS: Array<{
+  id: AdCompositionStyling["textPlacement"]
+  label: string
+}> = [
+  { id: "bottom", label: "Bottom Stack" },
+  { id: "top", label: "Top Stack" },
+  { id: "center", label: "Centered" },
+  { id: "left", label: "Left Column" },
+  { id: "right", label: "Right Column" }
+]
+
+const PRODUCT_PLACEMENT_OPTIONS: Array<{
+  id: AdCompositionStyling["productPlacement"]
+  label: string
+}> = [
+  { id: "center", label: "Center" },
+  { id: "floating", label: "Floating High" },
+  { id: "bottom", label: "Lower" },
+  { id: "right", label: "Right" }
+]
+
+const SPACING_OPTIONS: Array<{
+  id: NonNullable<AdCompositionStyling["spacing"]>
+  label: string
+}> = [
+  { id: "compact", label: "Compact" },
+  { id: "normal", label: "Balanced" },
+  { id: "relaxed", label: "Relaxed" }
+]
+
+const PRESET_ACCENT_SWATCHES = [
+  "#FF4500",
+  "#2563EB",
+  "#16A34A",
+  "#DC2626",
+  "#7C3AED",
+  "#111827"
+]
+
+export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
+  config,
+  generatedCopy,
+  editableCopy,
+  editableBadgeText,
+  productImage,
+  logoImage,
+  compositionStyling,
+  compositionInput,
+  compositionInputError,
+  exportFormat,
+  exportQuality,
+  isExporting,
+  exportError,
+  lastExportResult,
+  showInlinePreview = true,
+  variations,
+  activeVariationId,
+  activeVariationName,
+  generatedBackgrounds = [],
+  selectedBackground = null,
+  lastBatchExportSummary,
+  copyProvider,
+  copyModel,
+  isGeneratingCopy = false,
+  copyGenerationError,
+  onCopyFieldChange,
+  onSelectHeadlineAlternative,
+  onSelectCopyAlternative,
+  onEditableBadgeTextChange,
+  onStyleChange,
+  onStylePatch,
+  onProductImageSelect,
+  onRestoreCopyFromGenerated,
+  onResetCompositionStyling,
+  onExportFormatChange,
+  onExportQualityChange,
+  onExportAd,
+  onSelectVariation,
+  onGeneratePresetVariations,
+  onAddVariation,
+  onRenameVariation,
+  onDeleteVariation,
+  onRestoreVariation,
+  onVariationBackgroundChange,
+  onRegenerateVariationCopyAI,
+  onExportAllVariations,
+  onPrevStep
+}) => {
+  const productUploadRef = useRef<HTMLInputElement | null>(null)
+  const formatMeta = AD_FORMATS[config.format]
+  const contrastWarning = getCompositionContrastWarning(compositionStyling)
+  const suggestedSwatches =
+    generatedCopy?.suggestedLayout?.colorPaletteSuggestion?.length
+      ? generatedCopy.suggestedLayout.colorPaletteSuggestion
+      : []
+  const accentSwatches = Array.from(
+    new Set([...suggestedSwatches, ...PRESET_ACCENT_SWATCHES])
+  ).slice(0, 8)
+
+  const currentProductScale = compositionStyling.productScale ?? 1
+  const currentFontScale = compositionStyling.fontScale ?? 1
+  const currentOverlayOpacity = compositionStyling.overlayOpacity
+  const showDescription = compositionStyling.showDescription !== false
+  const showBadge = compositionStyling.showBadge !== false
+  const showProduct = compositionStyling.showProduct !== false
+  const showLogo = compositionStyling.showLogo !== false
+
+  return (
+    <div className="space-y-5">
+      {/* Header Card */}
+      <Card>
+        <CardHeader className="pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="outline" className="text-xs">
+                Step 4 of 4
+              </Badge>
+              {activeVariationName && (
+                <Badge
+                  variant="secondary"
+                  data-testid="active-variation-badge"
+                  className="text-xs"
+                >
+                  Editing: {activeVariationName}
+                </Badge>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {onRestoreVariation && activeVariationId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onRestoreVariation(activeVariationId)}
+                  className="h-8 gap-1.5 text-xs"
+                >
+                  <IconRestore className="size-3.5" />
+                  Restore Original Variation
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={onPrevStep}
+              >
+                <IconArrowLeft className="mr-1.5 size-3.5" />
+                Back to Background Generation
+              </Button>
+            </div>
+          </div>
+          <CardTitle className="mt-2 text-xl">
+            Edit, Refine & Export Advertisement
+          </CardTitle>
+          <CardDescription>
+            Compare variations, fine-tune copy, placement, layout spacing, and colors directly on your composed creative without regenerating AI assets.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+
+      {/* Multiple Ad Variations Manager */}
+      {variations &&
+        activeVariationId &&
+        onSelectVariation &&
+        onGeneratePresetVariations &&
+        onAddVariation &&
+        onRenameVariation &&
+        onDeleteVariation &&
+        onRestoreVariation && (
+          <AdVariationManager
+            variations={variations}
+            activeVariationId={activeVariationId}
+            config={config}
+            productImage={productImage}
+            logoImage={logoImage}
+            generatedBackgrounds={generatedBackgrounds}
+            selectedBackground={selectedBackground}
+            exportFormat={exportFormat}
+            exportQuality={exportQuality}
+            isExporting={isExporting}
+            lastBatchExportSummary={lastBatchExportSummary}
+            copyProvider={copyProvider}
+            copyModel={copyModel}
+            isGeneratingCopy={isGeneratingCopy}
+            copyGenerationError={copyGenerationError}
+            onSelectVariation={onSelectVariation}
+            onGeneratePresetVariations={onGeneratePresetVariations}
+            onAddVariation={onAddVariation}
+            onRenameVariation={onRenameVariation}
+            onDeleteVariation={onDeleteVariation}
+            onRestoreVariation={onRestoreVariation}
+            onVariationBackgroundChange={onVariationBackgroundChange}
+            onRegenerateVariationCopyAI={onRegenerateVariationCopyAI}
+            onExportVariation={onExportAd}
+            onExportAllVariations={onExportAllVariations}
+          />
+        )}
+
+      {/* Optional Embedded Preview (for standalone renders or narrow viewports) */}
+      {showInlinePreview && (
+        <Card>
+          <CardHeader className="pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle className="text-base font-semibold">
+                Live Canvas Preview
+              </CardTitle>
+              <Badge variant="outline" className="font-mono text-xs">
+                {formatMeta.width} × {formatMeta.height} px
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <AdCanvasPreview
+              compositionInput={compositionInput}
+              compositionInputError={compositionInputError}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      {/* 1. Edit Advertisement Text */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <IconTypography className="text-primary size-4" />
+              <CardTitle className="text-base font-semibold">
+                Advertisement Copy & Messaging
+              </CardTitle>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onRestoreCopyFromGenerated}
+              className="h-7 gap-1 text-xs"
+            >
+              <IconRestore className="size-3.5" />
+              Restore AI Copy
+            </Button>
+          </div>
+          <CardDescription className="text-xs">
+            Edits update the Canvas creative immediately while keeping your generated copy and background intact.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Headline */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="compose-headline" className="text-xs font-semibold">
+                Headline <span className="text-destructive">*</span>
+              </Label>
+              <span
+                className={cn(
+                  "text-[11px]",
+                  editableCopy.headline.trim().length === 0
+                    ? "text-destructive font-semibold"
+                    : "text-muted-foreground"
+                )}
+              >
+                {editableCopy.headline.length}/150
+              </span>
+            </div>
+            <Input
+              id="compose-headline"
+              value={editableCopy.headline}
+              maxLength={150}
+              onChange={e => onCopyFieldChange("headline", e.target.value)}
+              placeholder="Enter crisp advertisement headline..."
+            />
+            {generatedCopy?.headlineAlternatives &&
+              generatedCopy.headlineAlternatives.length > 0 &&
+              onSelectHeadlineAlternative && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {generatedCopy.headlineAlternatives.map((alt, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onSelectHeadlineAlternative(alt)}
+                      className={cn(
+                        "rounded border px-2 py-0.5 text-[11px] transition-colors",
+                        editableCopy.headline === alt
+                          ? "border-primary bg-primary/10 text-primary font-medium"
+                          : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                      )}
+                    >
+                      {alt}
+                    </button>
+                  ))}
+                </div>
+              )}
+          </div>
+
+          {/* Primary Text */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label htmlFor="compose-primaryText" className="text-xs font-semibold">
+                Primary Text <span className="text-destructive">*</span>
+              </Label>
+              <span className="text-muted-foreground text-[11px]">
+                {editableCopy.primaryText.length}/600
+              </span>
+            </div>
+            <textarea
+              id="compose-primaryText"
+              aria-label="Primary Text"
+              value={editableCopy.primaryText}
+              maxLength={600}
+              rows={3}
+              onChange={e => onCopyFieldChange("primaryText", e.target.value)}
+              placeholder="Supporting ad body text..."
+              className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[72px] w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            />
+            {generatedCopy?.copyAlternatives &&
+              generatedCopy.copyAlternatives.length > 0 &&
+              onSelectCopyAlternative && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {generatedCopy.copyAlternatives.map((alt, idx) => (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => onSelectCopyAlternative(alt)}
+                      className={cn(
+                        "rounded border px-2 py-0.5 text-left text-[11px] transition-colors",
+                        editableCopy.primaryText === alt
+                          ? "border-primary bg-primary/10 text-primary font-medium"
+                          : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                      )}
+                    >
+                      {alt}
+                    </button>
+                  ))}
+                </div>
+              )}
+          </div>
+
+          {/* Description */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Label htmlFor="compose-description" className="text-xs font-semibold">
+                  Supporting Description
+                </Label>
+                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={showDescription}
+                    onChange={e =>
+                      onStyleChange("showDescription", e.target.checked)
+                    }
+                    className="size-3.5 rounded"
+                  />
+                  Show
+                </label>
+              </div>
+              <span className="text-muted-foreground text-[11px]">
+                {editableCopy.description.length}/350
+              </span>
+            </div>
+            <textarea
+              id="compose-description"
+              aria-label="Supporting Description"
+              value={editableCopy.description}
+              maxLength={350}
+              rows={2}
+              disabled={!showDescription}
+              onChange={e => onCopyFieldChange("description", e.target.value)}
+              placeholder="Optional subtext or key feature highlight..."
+              className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[56px] w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+            />
+          </div>
+
+          {/* Promotional Badge & CTA */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <Label htmlFor="compose-badgeText" className="text-xs font-semibold">
+                  Promotional Badge Text
+                </Label>
+                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                  <input
+                    type="checkbox"
+                    checked={showBadge}
+                    onChange={e => onStyleChange("showBadge", e.target.checked)}
+                    className="size-3.5 rounded"
+                  />
+                  Show
+                </label>
+              </div>
+              <Input
+                id="compose-badgeText"
+                value={editableBadgeText}
+                maxLength={120}
+                disabled={!showBadge}
+                onChange={e => onEditableBadgeTextChange(e.target.value)}
+                placeholder="e.g., $199 • 20% OFF"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label htmlFor="compose-cta" className="text-xs font-semibold">
+                  Call to Action (CTA) <span className="text-destructive">*</span>
+                </Label>
+                <span className="text-muted-foreground text-[11px]">
+                  {editableCopy.callToAction.length}/60
+                </span>
+              </div>
+              <Input
+                id="compose-cta"
+                value={editableCopy.callToAction}
+                maxLength={60}
+                onChange={e => onCopyFieldChange("callToAction", e.target.value)}
+                placeholder="e.g., Shop Now"
+              />
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 2. Layout & Placement Controls */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <IconLayout className="text-primary size-4" />
+              <CardTitle className="text-base font-semibold">
+                Layout, Placement & Spacing
+              </CardTitle>
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={onResetCompositionStyling}
+              className="h-7 gap-1 text-xs"
+            >
+              <IconRefresh className="size-3.5" />
+              Reset Layout & Colors
+            </Button>
+          </div>
+          <CardDescription className="text-xs">
+            Adjust text block position, alignment, product framing, and spacing safely inside {formatMeta.label} margins.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Text Placement */}
+          <fieldset className="space-y-1.5">
+            <legend className="text-foreground text-xs font-semibold">
+              Text Block Placement
+            </legend>
+            <div className="flex flex-wrap gap-2">
+              {TEXT_PLACEMENT_OPTIONS.map(opt => {
+                const selected = compositionStyling.textPlacement === opt.id
+                return (
+                  <label
+                    key={opt.id}
+                    className={cn(
+                      "cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      selected
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name="compose-text-placement"
+                      value={opt.id}
+                      checked={selected}
+                      onChange={() => onStyleChange("textPlacement", opt.id)}
+                      className="sr-only"
+                    />
+                    {opt.label}
+                  </label>
+                )
+              })}
+            </div>
+          </fieldset>
+
+          {/* Text Alignment & Layout Spacing */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="compose-textAlign" className="text-xs font-semibold">
+                Text Alignment
+              </Label>
+              <select
+                id="compose-textAlign"
+                value={compositionStyling.textAlign ?? "auto"}
+                onChange={e =>
+                  onStyleChange(
+                    "textAlign",
+                    e.target.value === "auto"
+                      ? undefined
+                      : (e.target.value as "left" | "center" | "right")
+                  )
+                }
+                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs shadow-xs focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+              >
+                <option value="auto">Auto (Format Default)</option>
+                <option value="left">Left</option>
+                <option value="center">Center</option>
+                <option value="right">Right</option>
+              </select>
+            </div>
+
+            <fieldset className="space-y-1.5">
+              <legend className="text-foreground text-xs font-semibold">
+                Spacing Density
+              </legend>
+              <div className="flex flex-wrap gap-2">
+                {SPACING_OPTIONS.map(opt => {
+                  const selected =
+                    (compositionStyling.spacing ?? "normal") === opt.id
+                  return (
+                    <label
+                      key={opt.id}
+                      className={cn(
+                        "cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        selected
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                      )}
+                    >
+                      <input
+                        type="radio"
+                        name="compose-spacing"
+                        value={opt.id}
+                        checked={selected}
+                        onChange={() => onStyleChange("spacing", opt.id)}
+                        className="sr-only"
+                      />
+                      {opt.label}
+                    </label>
+                  )
+                })}
+              </div>
+            </fieldset>
+          </div>
+
+          {/* Product Placement & Scale */}
+          <div className="space-y-3 rounded-lg border p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <IconPhoto className="text-muted-foreground size-4" />
+                <span className="text-xs font-semibold">Product Image Framing</span>
+              </div>
+              <div className="flex items-center gap-3">
+                {productImage.dataUrl && (
+                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={showProduct}
+                      onChange={e =>
+                        onStyleChange("showProduct", e.target.checked)
+                      }
+                      className="size-3.5 rounded"
+                    />
+                    Show Product
+                  </label>
+                )}
+                {logoImage.dataUrl && (
+                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={showLogo}
+                      onChange={e => onStyleChange("showLogo", e.target.checked)}
+                      className="size-3.5 rounded"
+                    />
+                    Show Logo
+                  </label>
+                )}
+              </div>
+            </div>
+
+            {productImage.dataUrl ? (
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <fieldset className="space-y-1.5">
+                  <legend className="text-muted-foreground text-[11px] font-medium">
+                    Product Position
+                  </legend>
+                  <div className="flex flex-wrap gap-1.5">
+                    {PRODUCT_PLACEMENT_OPTIONS.map(opt => {
+                      const selected =
+                        compositionStyling.productPlacement === opt.id
+                      return (
+                        <label
+                          key={opt.id}
+                          className={cn(
+                            "cursor-pointer rounded border px-2 py-1 text-[11px] font-medium transition-colors",
+                            selected
+                              ? "border-primary bg-primary/10 text-primary"
+                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          )}
+                        >
+                          <input
+                            type="radio"
+                            name="compose-product-placement"
+                            value={opt.id}
+                            checked={selected}
+                            onChange={() =>
+                              onStyleChange("productPlacement", opt.id)
+                            }
+                            className="sr-only"
+                          />
+                          {opt.label}
+                        </label>
+                      )
+                    })}
+                  </div>
+                </fieldset>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label
+                      htmlFor="compose-productScale"
+                      className="text-muted-foreground text-[11px] font-medium"
+                    >
+                      Product Size
+                    </Label>
+                    <span className="font-mono text-[11px] font-medium">
+                      {Math.round(currentProductScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="compose-productScale"
+                    type="range"
+                    min={0.55}
+                    max={1.2}
+                    step={0.05}
+                    value={currentProductScale}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange("productScale", Number(e.target.value))
+                    }
+                    className="w-full accent-primary"
+                  />
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <p className="text-muted-foreground text-[11px]">
+                  No product cutout uploaded in Step 1. You can compose without one or upload an isolated product photo now.
+                </p>
+                {onProductImageSelect && (
+                  <>
+                    <input
+                      ref={productUploadRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={e => {
+                        if (e.target.files?.[0]) {
+                          onProductImageSelect(e.target.files[0])
+                          e.target.value = ""
+                        }
+                      }}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => productUploadRef.current?.click()}
+                      className="h-7 text-[11px]"
+                    >
+                      Upload Product Cutout
+                    </Button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 3. Appearance & Readability Customization */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex items-center gap-2">
+            <IconPalette className="text-primary size-4" />
+            <CardTitle className="text-base font-semibold">
+              Appearance, Colors & Readability
+            </CardTitle>
+          </div>
+          <CardDescription className="text-xs">
+            Customize text contrast, CTA accent color, scrim overlay, solid background fill, and font scale.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {/* Text Theme & Custom Text Color */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label className="text-xs font-semibold">Text Theme</Label>
+              <div className="flex gap-2">
+                {(["light", "dark"] as const).map(theme => {
+                  const selected =
+                    compositionStyling.textColor === theme &&
+                    !compositionStyling.customTextColor
+                  return (
+                    <Button
+                      key={theme}
+                      type="button"
+                      size="sm"
+                      variant={selected ? "default" : "outline"}
+                      onClick={() =>
+                        onStylePatch({
+                          textColor: theme,
+                          customTextColor: undefined
+                        })
+                      }
+                      className="h-8 flex-1 capitalize text-xs"
+                    >
+                      {theme} Text
+                    </Button>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label
+                  htmlFor="compose-customTextColor"
+                  className="text-xs font-semibold"
+                >
+                  Custom Text Color
+                </Label>
+                {compositionStyling.customTextColor && (
+                  <button
+                    type="button"
+                    onClick={() => onStyleChange("customTextColor", undefined)}
+                    className="text-primary text-[11px] hover:underline"
+                  >
+                    Use Theme Default
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  id="compose-customTextColor"
+                  type="color"
+                  value={
+                    compositionStyling.customTextColor ||
+                    (compositionStyling.textColor === "dark"
+                      ? "#1A1A1A"
+                      : "#FFFFFF")
+                  }
+                  onChange={e =>
+                    onStyleChange("customTextColor", e.target.value)
+                  }
+                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                />
+                <span className="text-muted-foreground font-mono text-xs">
+                  {compositionStyling.customTextColor ||
+                    (compositionStyling.textColor === "dark"
+                      ? "#1A1A1A"
+                      : "#FFFFFF")}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          {/* CTA / Badge Accent & Text Color */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="compose-accentColor"
+                className="text-xs font-semibold"
+              >
+                CTA & Badge Accent Color
+              </Label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="compose-accentColor"
+                  type="color"
+                  value={compositionStyling.accentColor}
+                  onChange={e =>
+                    onStylePatch({
+                      accentColor: e.target.value,
+                      ctaTextColor: deriveReadableCtaTextColor(e.target.value)
+                    })
+                  }
+                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                />
+                <span className="text-muted-foreground font-mono text-xs">
+                  {compositionStyling.accentColor}
+                </span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {accentSwatches.map(swatch => (
+                  <button
+                    key={swatch}
+                    type="button"
+                    aria-label={`Select accent color ${swatch}`}
+                    onClick={() =>
+                      onStylePatch({
+                        accentColor: swatch,
+                        ctaTextColor: deriveReadableCtaTextColor(swatch)
+                      })
+                    }
+                    className={cn(
+                      "size-5 rounded-full border transition-transform hover:scale-110",
+                      compositionStyling.accentColor.toLowerCase() ===
+                        swatch.toLowerCase()
+                        ? "ring-primary ring-2 ring-offset-1"
+                        : "border-black/20"
+                    )}
+                    style={{ backgroundColor: swatch }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="compose-ctaTextColor"
+                className="text-xs font-semibold"
+              >
+                CTA & Badge Text Color
+              </Label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="compose-ctaTextColor"
+                  type="color"
+                  value={compositionStyling.ctaTextColor || "#FFFFFF"}
+                  onChange={e => onStyleChange("ctaTextColor", e.target.value)}
+                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onStyleChange("ctaTextColor", "#FFFFFF")}
+                  className="h-8 px-2.5 text-[11px]"
+                >
+                  White
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onStyleChange("ctaTextColor", "#111827")}
+                  className="h-8 px-2.5 text-[11px]"
+                >
+                  Dark
+                </Button>
+              </div>
+            </div>
+          </div>
+
+          {/* Scrim Tint, Overlay Strength & Typography Scale */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div className="space-y-1.5">
+              <Label
+                htmlFor="compose-primaryColor"
+                className="text-xs font-semibold"
+              >
+                Scrim / Overlay Color
+              </Label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="compose-primaryColor"
+                  type="color"
+                  value={compositionStyling.primaryColor}
+                  onChange={e => onStyleChange("primaryColor", e.target.value)}
+                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                />
+                <span className="text-muted-foreground font-mono text-xs">
+                  {compositionStyling.primaryColor}
+                </span>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label
+                  htmlFor="compose-overlayOpacity"
+                  className="text-xs font-semibold"
+                >
+                  Overlay Opacity
+                </Label>
+                <span className="font-mono text-[11px]">
+                  {currentOverlayOpacity !== undefined
+                    ? `${Math.round(currentOverlayOpacity * 100)}%`
+                    : "Auto"}
+                </span>
+              </div>
+              <input
+                id="compose-overlayOpacity"
+                type="range"
+                min={0}
+                max={0.95}
+                step={0.05}
+                value={currentOverlayOpacity ?? 0.78}
+                onChange={e =>
+                  onStyleChange("overlayOpacity", Number(e.target.value))
+                }
+                className="w-full accent-primary"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label
+                  htmlFor="compose-fontScale"
+                  className="text-xs font-semibold"
+                >
+                  Typography Scale
+                </Label>
+                <span className="font-mono text-[11px]">
+                  {Math.round(currentFontScale * 100)}%
+                </span>
+              </div>
+              <input
+                id="compose-fontScale"
+                type="range"
+                min={0.8}
+                max={1.2}
+                step={0.05}
+                value={currentFontScale}
+                onChange={e =>
+                  onStyleChange("fontScale", Number(e.target.value))
+                }
+                className="w-full accent-primary"
+              />
+            </div>
+          </div>
+
+          {/* Solid Background Color Override */}
+          <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
+              <input
+                id="compose-useSolidBackground"
+                type="checkbox"
+                checked={Boolean(compositionStyling.useSolidBackground)}
+                onChange={e =>
+                  onStyleChange("useSolidBackground", e.target.checked)
+                }
+                className="size-3.5 rounded"
+              />
+              Use Solid Background Color instead of AI Scene
+            </label>
+            {compositionStyling.useSolidBackground && (
+              <div className="flex items-center gap-2">
+                <Label
+                  htmlFor="compose-backgroundColor"
+                  className="text-muted-foreground text-xs"
+                >
+                  Fill:
+                </Label>
+                <input
+                  id="compose-backgroundColor"
+                  type="color"
+                  value={compositionStyling.backgroundColor || "#0F172A"}
+                  onChange={e =>
+                    onStyleChange("backgroundColor", e.target.value)
+                  }
+                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                />
+                <span className="text-muted-foreground font-mono text-xs">
+                  {compositionStyling.backgroundColor || "#0F172A"}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {contrastWarning && (
+            <div
+              role="status"
+              className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300"
+            >
+              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <span>{contrastWarning}</span>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* 4. Export & Download */}
+      <Card>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold">
+              Export Edited Advertisement
+            </CardTitle>
+            <Badge variant="secondary" className="font-mono text-xs">
+              {formatMeta.width} × {formatMeta.height} px
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            Renders all your text, layout, placement, and appearance edits through the AdCraft Canvas engine and downloads immediately.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="compose-exportFormat" className="text-xs font-semibold">
+                Export Image Format
+              </Label>
+              <select
+                id="compose-exportFormat"
+                value={exportFormat}
+                onChange={e =>
+                  onExportFormatChange(e.target.value as AdExportFormat)
+                }
+                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs shadow-xs focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+              >
+                <option value="png">PNG (Lossless Best Quality)</option>
+                <option value="jpeg">JPEG (Smaller File Size)</option>
+                <option value="webp">WebP (Modern Web Optimized)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <Label
+                  htmlFor="compose-exportQuality"
+                  className="text-xs font-semibold"
+                >
+                  Compression Quality
+                </Label>
+                <span className="font-mono text-[11px]">
+                  {exportFormat === "png"
+                    ? "Lossless (100%)"
+                    : `${Math.round(exportQuality * 100)}%`}
+                </span>
+              </div>
+              <input
+                id="compose-exportQuality"
+                type="range"
+                min={0.7}
+                max={1.0}
+                step={0.02}
+                value={exportQuality}
+                disabled={exportFormat === "png"}
+                onChange={e =>
+                  onExportQualityChange(Number(e.target.value))
+                }
+                className="w-full accent-primary disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          {exportError && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
+            >
+              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <div>
+                <p className="font-semibold">Export Failed</p>
+                <p className="text-muted-foreground mt-0.5">{exportError}</p>
+              </div>
+            </div>
+          )}
+
+          {lastExportResult && !exportError && (
+            <div
+              role="status"
+              className="flex items-center justify-between gap-2 rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-xs text-green-700 dark:text-green-300"
+            >
+              <div className="flex items-center gap-2">
+                <IconCheck className="size-4 shrink-0" />
+                <span>
+                  Downloaded{" "}
+                  <strong className="font-mono">
+                    {lastExportResult.fileName}
+                  </strong>{" "}
+                  ({lastExportResult.dimensions.width} ×{" "}
+                  {lastExportResult.dimensions.height},{" "}
+                  {Math.max(1, Math.round(lastExportResult.byteSize / 1024))} KB)
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onPrevStep}
+            >
+              <IconArrowLeft className="mr-1.5 size-3.5" />
+              Back to Background Generation
+            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {variations &&
+                variations.length > 1 &&
+                onExportAllVariations && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={isExporting}
+                    onClick={() => onExportAllVariations()}
+                    className="gap-2"
+                  >
+                    <IconDownload className="size-4" />
+                    Export All ({variations.length})
+                  </Button>
+                )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={isExporting || Boolean(compositionInputError)}
+                onClick={() => onExportAd()}
+                className="bg-primary text-primary-foreground hover:bg-primary/90 gap-2 shadow-sm"
+              >
+                {isExporting ? (
+                  <>
+                    <IconLoader2 className="size-4 animate-spin" />
+                    Rendering & Exporting...
+                  </>
+                ) : (
+                  <>
+                    <IconDownload className="size-4" />
+                    Export & Download Advertisement
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}

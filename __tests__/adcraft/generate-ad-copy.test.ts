@@ -2,15 +2,31 @@ import {
   AdCopyGenerationError,
   buildAdCopySystemInstruction,
   buildAdCopyUserPrompt,
+  calculateGeminiRetryDelayMs,
   cleanAndParseGeminiJson,
-  generateAdvertisingCopy
+  createGeminiSseParser,
+  DEFAULT_GEMINI_TIMEOUT_MS,
+  GEMINI_TOTAL_ATTEMPTS,
+  generateAdvertisingCopy,
+  isRetryableGeminiHttpStatus,
+  MAX_GEMINI_RETRY_ATTEMPTS,
+  MAX_GEMINI_TIMEOUT_MS,
+  MIN_GEMINI_RETRY_WINDOW_MS,
+  MIN_GEMINI_TIMEOUT_MS,
+  resolveGeminiThinkingConfig,
+  resolveGeminiTimeoutMs
 } from "@/lib/server/adcraft/generate-ad-copy"
 import {
   AD_FORMATS,
   AdCopyResponseSchema,
   AdGenerationRequest,
   AdGenerationRequestSchema,
-  GeneratedAdCopySchema
+  DEFAULT_GEMINI_MODEL,
+  GEMINI_COPY_MODEL_OPTIONS,
+  GeneratedAdCopySchema,
+  isSupportedGeminiModel,
+  resolveDefaultGeminiModel,
+  SUPPORTED_GEMINI_MODELS
 } from "@/types/adcraft"
 
 describe("AdCraft AI — Phase A1 Unit Tests", () => {
@@ -142,6 +158,23 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       expect(parsed.success).toBe(false)
       if (!parsed.success) {
         expect(parsed.error.issues[0].message).toContain("Model must be one of")
+      }
+    })
+
+    it("uses gemini-3.8-flash as DEFAULT_GEMINI_MODEL and rejects retired gemini-2.0-flash", () => {
+      expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.8-flash")
+      expect(SUPPORTED_GEMINI_MODELS).toContain("gemini-3.8-flash")
+      expect(SUPPORTED_GEMINI_MODELS).not.toContain("gemini-2.0-flash")
+
+      const retiredModel = { ...validRequest, model: "gemini-2.0-flash" as any }
+      const retiredParsed = AdGenerationRequestSchema.safeParse(retiredModel)
+      expect(retiredParsed.success).toBe(false)
+
+      const migratedModel = { ...validRequest, model: "gemini-3.8-flash" as const }
+      const migratedParsed = AdGenerationRequestSchema.safeParse(migratedModel)
+      expect(migratedParsed.success).toBe(true)
+      if (migratedParsed.success) {
+        expect(migratedParsed.data.model).toBe("gemini-3.8-flash")
       }
     })
 
@@ -293,7 +326,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       ).rejects.toThrow("Unsupported Gemini model")
     })
 
-    it("successfully calls Gemini and returns validated copy on successful response", async () => {
+    it("successfully calls Gemini 3.8 Flash endpoint with JSON payload and returns validated copy on successful response", async () => {
       const mockPayload = {
         candidates: [
           {
@@ -317,6 +350,26 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       })
 
       expect(mockFetch).toHaveBeenCalledTimes(1)
+      const [calledUrl, calledInit] = mockFetch.mock.calls[0]
+      expect(calledUrl).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+      )
+      expect(calledInit.method).toBe("POST")
+      expect(calledInit.headers).toEqual({
+        "Content-Type": "application/json",
+        "x-goog-api-key": "mock-gemini-key"
+      })
+      const parsedBody = JSON.parse(calledInit.body)
+      expect(parsedBody.generationConfig).toEqual({
+        temperature: 0.4,
+        responseMimeType: "application/json",
+        thinkingConfig: {
+          thinkingLevel: "low"
+        }
+      })
+      expect(parsedBody.systemInstruction?.parts?.[0]?.text).toBeTruthy()
+      expect(parsedBody.contents?.[0]?.parts?.[0]?.text).toBeTruthy()
+
       expect(result.headline).toBe(validGeminiOutput.headline)
       expect(result.callToAction).toBe(validGeminiOutput.callToAction)
       expect(result.backgroundPrompt).toBe(validGeminiOutput.backgroundPrompt)
@@ -324,6 +377,128 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       // Verify the output matches the Zod schema
       const outputValidation = GeneratedAdCopySchema.safeParse(result)
       expect(outputValidation.success).toBe(true)
+    })
+
+    it("sends thinkingConfig.thinkingBudget: 0 for gemini-2.5-flash while preserving temperature and JSON mode", async () => {
+      const mockPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify(validGeminiOutput) }]
+            }
+          }
+        ]
+      }
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(mockPayload)
+      })
+
+      await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "mock-gemini-key",
+        modelId: "gemini-2.5-flash",
+        fetchFn: mockFetch as any
+      })
+
+      const [calledUrl, calledInit] = mockFetch.mock.calls[0]
+      expect(calledUrl).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
+      )
+      const parsedBody = JSON.parse(calledInit.body)
+      expect(parsedBody.generationConfig).toEqual({
+        temperature: 0.4,
+        responseMimeType: "application/json",
+        thinkingConfig: {
+          thinkingBudget: 0
+        }
+      })
+    })
+
+    it("omits thinkingConfig for gemini-2.5-pro and gemini-2.0-flash-lite while using thinkingLevel low for gemini-3.5-flash-lite", async () => {
+      const mockPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify(validGeminiOutput) }]
+            }
+          }
+        ]
+      }
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(mockPayload)
+      })
+
+      await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "mock-gemini-key",
+        modelId: "gemini-2.5-pro",
+        fetchFn: mockFetch as any
+      })
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body).generationConfig).toEqual({
+        temperature: 0.4,
+        responseMimeType: "application/json"
+      })
+
+      await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "mock-gemini-key",
+        modelId: "gemini-2.0-flash-lite",
+        fetchFn: mockFetch as any
+      })
+      expect(JSON.parse(mockFetch.mock.calls[1][1].body).generationConfig).toEqual({
+        temperature: 0.4,
+        responseMimeType: "application/json"
+      })
+
+      await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "mock-gemini-key",
+        modelId: "gemini-3.5-flash-lite",
+        fetchFn: mockFetch as any
+      })
+      expect(mockFetch.mock.calls[2][0]).toBe(
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
+      )
+      expect(JSON.parse(mockFetch.mock.calls[2][1].body).generationConfig).toEqual({
+        temperature: 0.4,
+        responseMimeType: "application/json",
+        thinkingConfig: {
+          thinkingLevel: "low"
+        }
+      })
+    })
+
+    it("ignores Gemini thought parts and extracts final structured JSON text", async () => {
+      const mockPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                { thought: true, text: "Internal reasoning summary not JSON" },
+                { text: JSON.stringify(validGeminiOutput) }
+              ]
+            }
+          }
+        ]
+      }
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(mockPayload)
+      })
+
+      const result = await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "mock-gemini-key",
+        fetchFn: mockFetch as any
+      })
+
+      expect(result.headline).toBe(validGeminiOutput.headline)
+      expect(GeneratedAdCopySchema.safeParse(result).success).toBe(true)
     })
 
     it("throws 502 SCHEMA_VALIDATION_ERROR if Gemini returns missing required fields", async () => {
@@ -522,7 +697,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
         expect(err).toBeInstanceOf(AdCopyGenerationError)
         expect(err.status).toBe(504)
         expect(err.code).toBe("TIMEOUT")
-        expect(err.message).toContain("timed out after 20 seconds")
+        expect(err.message).toContain("timed out after 45 seconds")
       }
     })
   })
@@ -546,7 +721,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
             aspectRatio: formatMeta.aspectRatio
           },
           metadata: {
-            model: "gemini-2.0-flash",
+            model: "gemini-3.8-flash",
             generatedAt: new Date().toISOString(),
             productName: validRequest.productName,
             brandName: validRequest.brandName
@@ -556,6 +731,1724 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
 
       const responseValidation = AdCopyResponseSchema.safeParse(fullResponse)
       expect(responseValidation.success).toBe(true)
+    })
+  })
+
+  // ==========================================================================
+  // 6. DIAGNOSTIC LOGGING, SANITIZATION & CORRELATION TESTS (CHECKPOINT 2)
+  // ==========================================================================
+  describe("Checkpoint 2 — Gemini Diagnostic Logging & Sanitization", () => {
+    const sensitiveKey = "AIzaSyMockedSecretGeminiKey_XYZ987"
+
+    it("maps upstream 404 to 404 MODEL_NOT_AVAILABLE with clear guidance and logs sanitized summary without leaking secrets or payloads", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 404,
+        statusText: "Not Found",
+        text: async () =>
+          JSON.stringify({
+            error: {
+              code: 404,
+              status: "NOT_FOUND",
+              message: `models/gemini-2.5-flash not found for key ${sensitiveKey} at https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${sensitiveKey}`
+            }
+          })
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            modelId: "gemini-2.5-flash",
+            requestId: "req-corr-404",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 404,
+          code: "MODEL_NOT_AVAILABLE",
+          message:
+            "Selected Gemini model 'gemini-2.5-flash' is unavailable or not enabled for your API project. Please select another supported Gemini model."
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-corr-404",
+            provider: "Google Gemini",
+            modelId: "gemini-2.5-flash",
+            errorCategory: "MODEL_NOT_AVAILABLE",
+            upstreamStatus: 404,
+            upstreamErrorStatus: "NOT_FOUND",
+            mappedStatus: 404,
+            durationMs: expect.any(Number)
+          })
+        )
+
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+        expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("logs upstream HTTP status and sanitized summary for unmapped 5xx errors as 502 UPSTREAM_API_ERROR without leaking secrets", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: "Bad Gateway",
+        text: async () =>
+          JSON.stringify({
+            error: {
+              code: 502,
+              status: "BAD_GATEWAY",
+              message: `Upstream gateway failed with key ${sensitiveKey}`
+            }
+          })
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            modelId: "gemini-3.8-flash",
+            requestId: "req-corr-502",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_API_ERROR",
+          message:
+            "Google Gemini service is temporarily unavailable. Please try again shortly."
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-corr-502",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "UPSTREAM_API_ERROR",
+            upstreamStatus: 502,
+            mappedStatus: 502
+          })
+        )
+
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("logs safe network error cause fields without logging raw exception objects, URLs, headers, or API keys", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const networkError: any = new TypeError(
+        `fetch failed calling https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${sensitiveKey}`
+      )
+      networkError.cause = {
+        code: "ENOTFOUND",
+        errno: -3008,
+        syscall: "getaddrinfo",
+        secretHeader: `x-goog-api-key: ${sensitiveKey}`
+      }
+      networkError.config = {
+        headers: { "x-goog-api-key": sensitiveKey, Authorization: "Bearer tok-secret" }
+      }
+
+      const mockFetch = jest.fn().mockRejectedValue(networkError)
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-corr-net",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_NETWORK_ERROR"
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini network failure:",
+          expect.objectContaining({
+            requestId: "req-corr-net",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "UPSTREAM_NETWORK_ERROR",
+            upstreamStatus: null,
+            mappedStatus: 502,
+            durationMs: expect.any(Number),
+            errorName: "TypeError",
+            causeCode: "ENOTFOUND",
+            causeErrno: -3008,
+            causeSyscall: "getaddrinfo"
+          })
+        )
+
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+        expect(serializedLogs).not.toContain("tok-secret")
+        expect(serializedLogs).not.toContain("secretHeader")
+        expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("logs error category and request ID for malformed response and schema failures without logging Gemini copy or user inputs", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const malformedFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          `SECRET_GEMINI_RAW_OUTPUT_${validGeminiOutput.headline}_${sensitiveKey}`
+      })
+
+      const schemaInvalidPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    ...validGeminiOutput,
+                    headline: "UNIQUE_GENERATED_HEADLINE_DO_NOT_LOG",
+                    primaryText: "Hi"
+                  })
+                }
+              ]
+            }
+          }
+        ]
+      }
+      const schemaFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(schemaInvalidPayload)
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-corr-malformed",
+            fetchFn: malformedFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "MALFORMED_AI_RESPONSE"
+        })
+
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-corr-schema",
+            fetchFn: schemaFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "SCHEMA_VALIDATION_ERROR"
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Gemini returned non-JSON response:",
+          expect.objectContaining({
+            requestId: "req-corr-malformed",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "MALFORMED_AI_RESPONSE",
+            upstreamStatus: 200,
+            mappedStatus: 502
+          })
+        )
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Gemini output schema validation failed:",
+          expect.objectContaining({
+            requestId: "req-corr-schema",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "SCHEMA_VALIDATION_ERROR",
+            upstreamStatus: 200,
+            mappedStatus: 502,
+            issueCount: 1,
+            failedFields: [{ field: "primaryText", code: "too_small" }]
+          })
+        )
+
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedLogs).not.toContain("SECRET_GEMINI_RAW_OUTPUT")
+        expect(serializedLogs).not.toContain("UNIQUE_GENERATED_HEADLINE_DO_NOT_LOG")
+        expect(serializedLogs).not.toContain(validGeminiOutput.headline)
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("preserves 504 TIMEOUT logging and client behavior on AbortError", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const abortErr = new Error("The operation was aborted.")
+      abortErr.name = "AbortError"
+      const mockFetch = jest.fn().mockRejectedValue(abortErr)
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-corr-timeout",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 504,
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 45 seconds. Please try again."
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-corr-timeout",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "TIMEOUT",
+            upstreamStatus: null,
+            mappedStatus: 504,
+            timeoutMs: DEFAULT_GEMINI_TIMEOUT_MS,
+            errorName: "AbortError"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+  })
+
+  // ==========================================================================
+  // 7. LATENCY, BOUNDED TIMEOUT LIFECYCLE & SUCCESS DIAGNOSTICS (CKPT 3.2)
+  // ==========================================================================
+  describe("Checkpoint 3.2 — Bounded Timeout Lifecycle & Completion Diagnostics", () => {
+    const sensitiveKey = "AIzaSyMockedSecretGeminiKey_XYZ987"
+    const originalEnvTimeout = process.env.ADCRAFT_GEMINI_TIMEOUT_MS
+
+    afterEach(() => {
+      jest.useRealTimers()
+      if (originalEnvTimeout === undefined) {
+        delete process.env.ADCRAFT_GEMINI_TIMEOUT_MS
+      } else {
+        process.env.ADCRAFT_GEMINI_TIMEOUT_MS = originalEnvTimeout
+      }
+    })
+
+    it("resolves default 45s timeout and clamps explicit and env overrides within safe bounds", () => {
+      delete process.env.ADCRAFT_GEMINI_TIMEOUT_MS
+      expect(DEFAULT_GEMINI_TIMEOUT_MS).toBe(45000)
+      expect(resolveGeminiTimeoutMs()).toBe(45000)
+      expect(resolveGeminiTimeoutMs(100)).toBe(MIN_GEMINI_TIMEOUT_MS)
+      expect(resolveGeminiTimeoutMs(120000)).toBe(MAX_GEMINI_TIMEOUT_MS)
+      expect(resolveGeminiTimeoutMs(30000)).toBe(30000)
+
+      process.env.ADCRAFT_GEMINI_TIMEOUT_MS = "1000"
+      expect(resolveGeminiTimeoutMs()).toBe(MIN_GEMINI_TIMEOUT_MS)
+
+      process.env.ADCRAFT_GEMINI_TIMEOUT_MS = "999999"
+      expect(resolveGeminiTimeoutMs()).toBe(MAX_GEMINI_TIMEOUT_MS)
+
+      process.env.ADCRAFT_GEMINI_TIMEOUT_MS = "32000"
+      expect(resolveGeminiTimeoutMs()).toBe(32000)
+
+      process.env.ADCRAFT_GEMINI_TIMEOUT_MS = "not-a-number"
+      expect(resolveGeminiTimeoutMs()).toBe(45000)
+    })
+
+    it("logs safe completion metadata on 200 success and cleans up timeout timer before exit", async () => {
+      jest.useFakeTimers()
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const mockPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify(validGeminiOutput) }]
+            }
+          }
+        ]
+      }
+      const mockFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                text: async () => JSON.stringify(mockPayload)
+              })
+            }, 500)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          requestId: "req-corr-success",
+          fetchFn: mockFetch as any
+        })
+
+        // Deadline timer + delayed mock fetch timer
+        expect(jest.getTimerCount()).toBe(2)
+
+        await jest.advanceTimersByTimeAsync(500)
+        const result = await promise
+
+        expect(result.headline).toBe(validGeminiOutput.headline)
+        // Both timers must be cleared once response completes before deadline
+        expect(jest.getTimerCount()).toBe(0)
+
+        expect(infoSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini copy completed:",
+          expect.objectContaining({
+            requestId: "req-corr-success",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            upstreamStatus: 200,
+            mappedStatus: 200,
+            durationMs: expect.any(Number)
+          })
+        )
+
+        const serializedLogs = JSON.stringify(infoSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+        expect(serializedLogs).not.toContain(validGeminiOutput.headline)
+        expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+      } finally {
+        infoSpy.mockRestore()
+      }
+    })
+
+    it("aborts an unresolved fetch at the 45s timer expiration via AbortController and cleans up timers", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      let capturedSignal: AbortSignal | undefined
+
+      const hangingFetch = jest.fn().mockImplementation((_url: string, init: any) => {
+        capturedSignal = init?.signal
+        return new Promise((_resolve, reject) => {
+          capturedSignal?.addEventListener("abort", () => {
+            const abortErr = new Error("Aborted by signal")
+            abortErr.name = "AbortError"
+            reject(abortErr)
+          })
+        })
+      })
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          requestId: "req-corr-timer-fetch",
+          fetchFn: hangingFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 504,
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 45 seconds. Please try again."
+        })
+
+        expect(capturedSignal?.aborted).toBe(false)
+        await jest.advanceTimersByTimeAsync(45000)
+        await rejectionExpectation
+
+        expect(capturedSignal?.aborted).toBe(true)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-corr-timer-fetch",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "TIMEOUT",
+            upstreamStatus: null,
+            mappedStatus: 504,
+            timeoutMs: 45000,
+            phase: "fetch"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("enforces the same deadline during response.text() body reading and logs phase response_body", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const slowBodyFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                text: () => new Promise(() => {}) // Hangs while reading response body
+              })
+            }, 1000)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          requestId: "req-corr-timer-body",
+          timeoutMs: 10000,
+          fetchFn: slowBodyFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 504,
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 10 seconds. Please try again."
+        })
+
+        await jest.advanceTimersByTimeAsync(10000)
+        await rejectionExpectation
+
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-corr-timer-body",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "TIMEOUT",
+            upstreamStatus: 200,
+            mappedStatus: 504,
+            timeoutMs: 10000,
+            phase: "response_body"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("classifies non-abort response.text() stream failures as 502 UPSTREAM_NETWORK_ERROR and clears timers", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const streamErr: any = new TypeError("Premature close while reading stream")
+      streamErr.cause = { code: "ECONNRESET", errno: -104, syscall: "read" }
+
+      const brokenBodyFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: jest.fn().mockRejectedValue(streamErr)
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-corr-stream-err",
+            fetchFn: brokenBodyFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_NETWORK_ERROR"
+        })
+
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini response read failure:",
+          expect.objectContaining({
+            requestId: "req-corr-stream-err",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "UPSTREAM_NETWORK_ERROR",
+            upstreamStatus: 200,
+            mappedStatus: 502,
+            errorName: "TypeError",
+            causeCode: "ECONNRESET"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+  })
+
+  // ==========================================================================
+  // 8. SERVER DEFAULT MODEL RESOLUTION & THINKING HELPERS (CHECKPOINT 3.4)
+  // ==========================================================================
+  describe("Checkpoint 3.4 — Gemini Registry, Server Default Resolver & Thinking Helper", () => {
+    const originalEnvModel = process.env.ADCRAFT_GEMINI_MODEL
+
+    afterEach(() => {
+      if (originalEnvModel === undefined) {
+        delete process.env.ADCRAFT_GEMINI_MODEL
+      } else {
+        process.env.ADCRAFT_GEMINI_MODEL = originalEnvModel
+      }
+    })
+
+    it("includes gemini-2.5-flash and gemini-3.5-flash-lite with matching UI metadata options", () => {
+      expect(SUPPORTED_GEMINI_MODELS).toEqual([
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-2.5-flash",
+        "gemini-2.5-pro",
+        "gemini-2.0-flash-lite"
+      ])
+      expect(GEMINI_COPY_MODEL_OPTIONS.map(o => o.id)).toEqual([
+        ...SUPPORTED_GEMINI_MODELS
+      ])
+      expect(isSupportedGeminiModel("gemini-2.5-flash")).toBe(true)
+      expect(isSupportedGeminiModel("gemini-3.5-flash-lite")).toBe(true)
+      expect(isSupportedGeminiModel("gemini-2.0-flash")).toBe(false)
+      expect(isSupportedGeminiModel(null)).toBe(false)
+    })
+
+    it("resolves valid ADCRAFT_GEMINI_MODEL env overrides and safely falls back to DEFAULT_GEMINI_MODEL on invalid/empty values", () => {
+      delete process.env.ADCRAFT_GEMINI_MODEL
+      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+
+      process.env.ADCRAFT_GEMINI_MODEL = "  gemini-2.5-flash  "
+      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
+
+      process.env.ADCRAFT_GEMINI_MODEL = "gemini-3.5-flash-lite"
+      expect(resolveDefaultGeminiModel()).toBe("gemini-3.5-flash-lite")
+
+      process.env.ADCRAFT_GEMINI_MODEL = ""
+      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+
+      process.env.ADCRAFT_GEMINI_MODEL = "gemini-2.0-flash"
+      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+
+      process.env.ADCRAFT_GEMINI_MODEL = "unsupported-model-123"
+      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+    })
+
+    it("selects model-specific thinkingConfig cleanly without incompatible parameters", () => {
+      expect(resolveGeminiThinkingConfig("gemini-3.8-flash")).toEqual({
+        thinkingLevel: "low"
+      })
+      expect(resolveGeminiThinkingConfig("gemini-3.5-flash-lite")).toEqual({
+        thinkingLevel: "low"
+      })
+      expect(resolveGeminiThinkingConfig("gemini-2.5-flash")).toEqual({
+        thinkingBudget: 0
+      })
+      expect(resolveGeminiThinkingConfig("gemini-2.5-pro")).toBeUndefined()
+      expect(resolveGeminiThinkingConfig("gemini-2.0-flash-lite")).toBeUndefined()
+    })
+  })
+
+  // ==========================================================================
+  // 9. BOUNDED RETRY RECOVERY, OVERALL DEADLINE & DIAGNOSTICS (CHECKPOINT 3.6)
+  // ==========================================================================
+  describe("Checkpoint 3.6 — Gemini 503/500 Bounded Retry & Safe Diagnostics", () => {
+    const sensitiveKey = "AIzaSyMockedSecretRetryKey_XYZ503"
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    it("calculates jittered exponential retry delays strictly within remaining request deadline", () => {
+      expect(isRetryableGeminiHttpStatus(500)).toBe(true)
+      expect(isRetryableGeminiHttpStatus(503)).toBe(true)
+      expect(isRetryableGeminiHttpStatus(400)).toBe(false)
+      expect(isRetryableGeminiHttpStatus(401)).toBe(false)
+      expect(isRetryableGeminiHttpStatus(403)).toBe(false)
+      expect(isRetryableGeminiHttpStatus(404)).toBe(false)
+      expect(isRetryableGeminiHttpStatus(429)).toBe(false)
+      expect(isRetryableGeminiHttpStatus(502)).toBe(false)
+
+      expect(
+        calculateGeminiRetryDelayMs(1, 10000, { randomFn: () => 0 })
+      ).toBe(250)
+      expect(
+        calculateGeminiRetryDelayMs(1, 10000, { randomFn: () => 1 })
+      ).toBe(500)
+      expect(
+        calculateGeminiRetryDelayMs(2, 10000, { randomFn: () => 1 })
+      ).toBe(1000)
+      expect(
+        calculateGeminiRetryDelayMs(1, MIN_GEMINI_RETRY_WINDOW_MS + 100, {
+          randomFn: () => 1
+        })
+      ).toBeNull()
+      expect(calculateGeminiRetryDelayMs(1, 0)).toBeNull()
+    })
+
+    it("recovers cleanly when upstream HTTP 503 succeeds on retry without switching models", async () => {
+      jest.useFakeTimers()
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const mockPayload = {
+        candidates: [
+          { content: { parts: [{ text: JSON.stringify(validGeminiOutput) }] } }
+        ]
+      }
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 503,
+                status: "UNAVAILABLE",
+                message:
+                  "This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later."
+              }
+            })
+        })
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 503,
+          statusText: "Service Unavailable",
+          text: async () =>
+            JSON.stringify({
+              error: { code: 503, status: "UNAVAILABLE", message: "High demand" }
+            })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(mockPayload)
+        })
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.5-flash-lite",
+          requestId: "req-503-recover",
+          fetchFn: mockFetch as any
+        })
+
+        await jest.advanceTimersByTimeAsync(3000)
+        const result = await promise
+
+        expect(result.headline).toBe(validGeminiOutput.headline)
+        expect(mockFetch).toHaveBeenCalledTimes(3)
+        expect(jest.getTimerCount()).toBe(0)
+
+        for (const [calledUrl, calledInit] of mockFetch.mock.calls) {
+          expect(calledUrl).toBe(
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
+          )
+          expect(JSON.parse(calledInit.body).generationConfig.thinkingConfig).toEqual({
+            thinkingLevel: "low"
+          })
+        }
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-503-recover",
+            modelId: "gemini-3.5-flash-lite",
+            attempt: 1,
+            maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+            willRetry: true,
+            upstreamStatus: 503,
+            errorCategory: "UPSTREAM_SERVICE_UNAVAILABLE"
+          })
+        )
+        expect(infoSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini copy completed:",
+          expect.objectContaining({
+            requestId: "req-503-recover",
+            modelId: "gemini-3.5-flash-lite",
+            attempt: 3,
+            maxAttempts: GEMINI_TOTAL_ATTEMPTS,
+            mappedStatus: 200
+          })
+        )
+      } finally {
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("recovers cleanly when upstream HTTP 500 is followed by HTTP 200", async () => {
+      jest.useFakeTimers()
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const mockPayload = {
+        candidates: [
+          { content: { parts: [{ text: JSON.stringify(validGeminiOutput) }] } }
+        ]
+      }
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: false,
+          status: 500,
+          statusText: "Internal Server Error",
+          text: async () =>
+            JSON.stringify({
+              error: { code: 500, status: "INTERNAL", message: "Transient backend error" }
+            })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify(mockPayload)
+        })
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-2.5-flash",
+          requestId: "req-500-recover",
+          fetchFn: mockFetch as any
+        })
+
+        await jest.advanceTimersByTimeAsync(2000)
+        const result = await promise
+
+        expect(result.headline).toBe(validGeminiOutput.headline)
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        expect(mockFetch.mock.calls[0][0]).toContain("gemini-2.5-flash")
+        expect(mockFetch.mock.calls[1][0]).toContain("gemini-2.5-flash")
+        expect(jest.getTimerCount()).toBe(0)
+        expect(infoSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini copy completed:",
+          expect.objectContaining({
+            requestId: "req-500-recover",
+            modelId: "gemini-2.5-flash",
+            attempt: 2
+          })
+        )
+      } finally {
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("exhausts at 3 total attempts on persistent HTTP 503, throws 502 UPSTREAM_SERVICE_UNAVAILABLE, and logs safely without secrets", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const mockFetch = jest.fn().mockImplementation(async () => ({
+        ok: false,
+        status: 503,
+        statusText: "Service Unavailable",
+        text: async () =>
+          `<html>503 overload for ${validRequest.productDescription} using key=${sensitiveKey} at https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${sensitiveKey}</html>`
+      }))
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.8-flash",
+          requestId: "req-503-exhausted",
+          fetchFn: mockFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_SERVICE_UNAVAILABLE",
+          message:
+            "Google Gemini service is temporarily unavailable. Please try again shortly."
+        })
+
+        await jest.advanceTimersByTimeAsync(5000)
+        await rejectionExpectation
+
+        expect(mockFetch).toHaveBeenCalledTimes(1 + MAX_GEMINI_RETRY_ATTEMPTS)
+        expect(jest.getTimerCount()).toBe(0)
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-503-exhausted",
+            modelId: "gemini-3.8-flash",
+            attempt: 3,
+            maxAttempts: 3,
+            willRetry: false,
+            upstreamStatus: 503
+          })
+        )
+
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+        expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+        expect(serializedLogs).not.toContain(validRequest.productName)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("skips retry when insufficient budget remains within single overall deadline", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const slowFailingFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: false,
+                status: 503,
+                statusText: "Service Unavailable",
+                text: async () =>
+                  JSON.stringify({
+                    error: { code: 503, status: "UNAVAILABLE", message: "High demand" }
+                  })
+              })
+            }, 3500)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.8-flash",
+          requestId: "req-budget-skip",
+          timeoutMs: 5000,
+          fetchFn: slowFailingFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_SERVICE_UNAVAILABLE"
+        })
+
+        await jest.advanceTimersByTimeAsync(3500)
+        await rejectionExpectation
+
+        expect(slowFailingFetch).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-budget-skip",
+            attempt: 1,
+            willRetry: false,
+            retrySkippedReason: "insufficient_budget",
+            upstreamStatus: 503
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("enforces a single overall request deadline across retries and returns 504 TIMEOUT cleanly", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      let attemptCount = 0
+      const mockFetch = jest.fn().mockImplementation((_url: string, init: any) => {
+        attemptCount += 1
+        if (attemptCount === 1) {
+          return new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: false,
+                status: 503,
+                statusText: "Service Unavailable",
+                text: async () =>
+                  JSON.stringify({
+                    error: { code: 503, status: "UNAVAILABLE", message: "Overloaded" }
+                  })
+              })
+            }, 2500)
+          })
+        }
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () => {
+            const abortErr = new Error("Aborted by overall deadline")
+            abortErr.name = "AbortError"
+            reject(abortErr)
+          })
+        })
+      })
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.8-flash",
+          requestId: "req-overall-deadline",
+          timeoutMs: 5500,
+          fetchFn: mockFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 504,
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 6 seconds. Please try again."
+        })
+
+        // Advance through attempt 1 (2500ms) + retry backoff (<= 500ms) + remaining overall deadline (up to 5500ms total)
+        await jest.advanceTimersByTimeAsync(5500)
+        await rejectionExpectation
+
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-overall-deadline",
+            attempt: 2,
+            maxAttempts: 3,
+            errorCategory: "TIMEOUT",
+            mappedStatus: 504,
+            timeoutMs: 5500,
+            phase: "fetch"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it.each([
+      [400, "INVALID_ARGUMENT", 400, "INVALID_API_KEY_OR_REQUEST"],
+      [401, "UNAUTHENTICATED", 400, "INVALID_API_KEY_OR_REQUEST"],
+      [403, "PERMISSION_DENIED", 400, "INVALID_API_KEY_OR_REQUEST"],
+      [404, "NOT_FOUND", 404, "MODEL_NOT_AVAILABLE"],
+      [429, "RESOURCE_EXHAUSTED", 429, "RATE_LIMIT_EXCEEDED"]
+    ])(
+      "does not retry non-transient HTTP %i response",
+      async (upstreamStatus, upstreamErrorStatus, expectedStatus, expectedCode) => {
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+        const mockFetch = jest.fn().mockResolvedValue({
+          ok: false,
+          status: upstreamStatus,
+          statusText: upstreamErrorStatus,
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: upstreamStatus,
+                status: upstreamErrorStatus,
+                message: `Error ${upstreamStatus}`
+              }
+            })
+        })
+
+        try {
+          await expect(
+            generateAdvertisingCopy({
+              request: validRequest,
+              apiKey: sensitiveKey,
+              modelId: "gemini-3.8-flash",
+              requestId: `req-no-retry-${upstreamStatus}`,
+              fetchFn: mockFetch as any
+            })
+          ).rejects.toMatchObject({
+            status: expectedStatus,
+            code: expectedCode
+          })
+
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+          expect(errorSpy).toHaveBeenCalledWith(
+            "Upstream Gemini API error encountered:",
+            expect.objectContaining({
+              attempt: 1,
+              willRetry: false,
+              upstreamStatus
+            })
+          )
+        } finally {
+          errorSpy.mockRestore()
+        }
+      }
+    )
+  })
+
+  // ==========================================================================
+  // 10. SSE STREAMING, FRAGMENTED PARSING & OBSERVABILITY (CHECKPOINT 3.8)
+  // ==========================================================================
+  describe("Checkpoint 3.8 — Gemini SSE Streaming, Reconstruction & Observability", () => {
+    const sensitiveKey = "AIzaSyMockedSecretSseKey_38TEST"
+
+    function encodeUtf8(value: string): Uint8Array {
+      return Buffer.from(value, "utf-8")
+    }
+
+    function createMockSseBody(chunks: Array<string | Uint8Array>, options?: {
+      hangAfterAllChunks?: boolean
+      rejectAfterChunks?: Error
+      onCancel?: () => void
+    }) {
+      let index = 0
+      const releaseLock = jest.fn()
+      const cancel = jest.fn(async () => {
+        options?.onCancel?.()
+      })
+      const read = jest.fn(async () => {
+        if (index < chunks.length) {
+          const item = chunks[index++]
+          const bytes = typeof item === "string" ? encodeUtf8(item) : item
+          return { done: false, value: bytes }
+        }
+        if (options?.rejectAfterChunks) {
+          throw options.rejectAfterChunks
+        }
+        if (options?.hangAfterAllChunks) {
+          return await new Promise<{ done: boolean; value?: Uint8Array }>(
+            () => {}
+          )
+        }
+        return { done: true, value: undefined }
+      })
+
+      return {
+        body: {
+          getReader: () => ({
+            read,
+            cancel,
+            releaseLock
+          })
+        },
+        read,
+        cancel,
+        releaseLock
+      }
+    }
+
+    afterEach(() => {
+      jest.useRealTimers()
+    })
+
+    describe("createGeminiSseParser incremental parser", () => {
+      it("reconstructs JSON fragmented across chunks, split CRLF/LF/CR endings, multi-line data fields, comments, and skips thought parts", () => {
+        const parser = createGeminiSseParser(1000)
+        const jsonText = JSON.stringify(validGeminiOutput)
+        const jsonMid = Math.floor(jsonText.length / 2)
+
+        const thoughtEvent = JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ thought: true, text: "hidden internal reasoning" }]
+              }
+            }
+          ]
+        })
+        const firstTextEvent = JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: jsonText.slice(0, jsonMid) }]
+              }
+            }
+          ]
+        })
+        const secondTextPart = jsonText.slice(jsonMid)
+        const secondTextEventLines = JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: secondTextPart }]
+              },
+              finishReason: "STOP"
+            }
+          ]
+        })
+        const secondSplit = secondTextEventLines.indexOf(":") + 1
+
+        // Chunk 1: SSE comment + CR only at chunk end (CRLF split across chunks)
+        parser.pushText(": keepalive ping\r")
+        // Chunk 2: LF completing CRLF + thought event + partial data: line
+        parser.pushText(`\n\nevent: message\r\ndata: ${thoughtEvent}\r\n\r\ndata:`)
+        // Chunk 3: rest of first text event + blank line (LF) + first line of multi-line data event
+        parser.pushText(
+          ` ${firstTextEvent}\n\nid: evt-2\rdata: ${secondTextEventLines.slice(0, secondSplit)}\n`
+        )
+        // Chunk 4: second data: line + [DONE] with standalone CR ending
+        parser.pushText(
+          `data: ${secondTextEventLines.slice(secondSplit)}\r\rdata: [DONE]`
+        )
+
+        const parsed = parser.finish(true)
+
+        expect(parser.shouldStopEarly()).toBe(false)
+        expect(parsed.isSse).toBe(true)
+        expect(parsed.hasMalformedPayload).toBeUndefined()
+        expect(parsed.streamError).toBeUndefined()
+        expect(parsed.rawCandidateText).toBe(jsonText)
+        expect(parsed.blockReason).toBe("STOP")
+        expect(parsed.metrics.chunkCount).toBe(4)
+        expect(parsed.metrics.eventCount).toBe(3)
+        expect(parsed.metrics.thoughtPartCount).toBe(1)
+        expect(parsed.metrics.textPartCount).toBe(2)
+      })
+
+      it("flushes trailing buffered EOF data without terminal blank line and treats [DONE]-only stream as empty candidate", () => {
+        const trailingParser = createGeminiSseParser(1000)
+        const payload = JSON.stringify({
+          candidates: [{ content: { parts: [{ text: "{\"ok\":true}" }] } }]
+        })
+        trailingParser.pushText(`data: ${payload}`)
+        const trailingResult = trailingParser.finish(true)
+
+        expect(trailingResult.isSse).toBe(true)
+        expect(trailingResult.hasMalformedPayload).toBeUndefined()
+        expect(trailingResult.rawCandidateText).toBe("{\"ok\":true}")
+        expect(trailingResult.metrics.eventCount).toBe(1)
+
+        const doneOnlyParser = createGeminiSseParser(1000)
+        doneOnlyParser.pushText(": heartbeat\n\ndata: [DONE]\n\n")
+        const doneOnlyResult = doneOnlyParser.finish(true)
+
+        expect(doneOnlyResult.isSse).toBe(true)
+        expect(doneOnlyResult.hasMalformedPayload).toBeUndefined()
+        expect(doneOnlyResult.rawCandidateText).toBe("")
+        expect(doneOnlyResult.metrics.eventCount).toBe(0)
+      })
+
+      it("flags malformed/truncated SSE JSON events and unexpected non-SSE payload on event-stream", () => {
+        const badJsonParser = createGeminiSseParser(1000)
+        badJsonParser.pushText('data: {"candidates":[{"content":{"parts":[\n\n')
+        const badJsonResult = badJsonParser.finish(true)
+
+        expect(badJsonParser.shouldStopEarly()).toBe(true)
+        expect(badJsonResult.hasMalformedPayload).toBe(true)
+        expect(badJsonResult.malformedErrorType).toBe("SSE_EVENT_JSON")
+
+        const nonSseStreamParser = createGeminiSseParser(1000)
+        nonSseStreamParser.pushText("not valid sse at all")
+        const nonSseStreamResult = nonSseStreamParser.finish(true)
+
+        expect(nonSseStreamResult.hasMalformedPayload).toBe(true)
+        expect(nonSseStreamResult.malformedErrorType).toBe("SSE_TRAILING_DATA")
+      })
+    })
+
+    it("streams chunked SSE response via body.getReader(), reconstructs JSON across fragments, preserves model, and logs sanitized stream metrics", async () => {
+      jest.useFakeTimers()
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const jsonText = JSON.stringify(validGeminiOutput)
+      const splitA = Math.floor(jsonText.length * 0.35)
+      const splitB = Math.floor(jsonText.length * 0.72)
+
+      const mockStream = createMockSseBody([
+        ": keepalive\r",
+        `\ndata: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ thought: true, text: "SECRET_THOUGHT_PLANNING" }]
+              }
+            }
+          ]
+        })}\r\n\r\ndata: ${JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: jsonText.slice(0, splitA) }] } }
+          ]
+        })}\n\n`,
+        `data: ${JSON.stringify({
+          candidates: [
+            { content: { parts: [{ text: jsonText.slice(splitA, splitB) }] } }
+          ]
+        })}\n\ndata: ${JSON.stringify({
+          candidates: [
+            {
+              content: { parts: [{ text: jsonText.slice(splitB) }] },
+              finishReason: "STOP"
+            }
+          ]
+        })}\n\n`,
+        "data: [DONE]\n\n"
+      ])
+
+      const mockFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers({
+                  "content-type": "text/event-stream; charset=utf-8"
+                }),
+                body: mockStream.body
+              })
+            }, 250)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.5-flash-lite",
+          requestId: "req-sse-success",
+          fetchFn: mockFetch as any
+        })
+
+        await jest.advanceTimersByTimeAsync(250)
+        const result = await promise
+
+        expect(result).toEqual(validGeminiOutput)
+        expect(mockFetch).toHaveBeenCalledTimes(1)
+        expect(mockFetch.mock.calls[0][0]).toBe(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:streamGenerateContent?alt=sse"
+        )
+        expect(mockStream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+
+        expect(infoSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini copy completed:",
+          expect.objectContaining({
+            requestId: "req-sse-success",
+            provider: "Google Gemini",
+            modelId: "gemini-3.5-flash-lite",
+            attempt: 1,
+            maxAttempts: 3,
+            upstreamStatus: 200,
+            mappedStatus: 200,
+            streamMode: "sse",
+            headersDurationMs: expect.any(Number),
+            streamDurationMs: expect.any(Number),
+            firstEventDurationMs: expect.any(Number),
+            durationMs: expect.any(Number),
+            attemptDurationMs: expect.any(Number),
+            chunkCount: 4,
+            eventCount: 4,
+            thoughtPartCount: 1,
+            textPartCount: 3
+          })
+        )
+
+        const serializedLogs = JSON.stringify(infoSpy.mock.calls)
+        expect(serializedLogs).not.toContain(sensitiveKey)
+        expect(serializedLogs).not.toContain(validRequest.productDescription)
+        expect(serializedLogs).not.toContain(validGeminiOutput.headline)
+        expect(serializedLogs).not.toContain("SECRET_THOUGHT_PLANNING")
+        expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+      } finally {
+        infoSpy.mockRestore()
+      }
+    })
+
+    it("retries mid-stream SSE 503 error event within the single overall deadline and recovers on attempt 2 without changing models", async () => {
+      jest.useFakeTimers()
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const attempt1Stream = createMockSseBody([
+        `data: ${JSON.stringify({
+          error: {
+            code: 503,
+            status: "UNAVAILABLE",
+            message:
+              "This model is currently experiencing high demand over SSE."
+          }
+        })}\n\n`,
+        "data: should-not-be-read-after-sse-error\n\n"
+      ])
+
+      const attempt2Stream = createMockSseBody([
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: JSON.stringify(validGeminiOutput) }]
+              }
+            }
+          ]
+        })}\n\n`
+      ])
+
+      const mockFetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/event-stream" }),
+          body: attempt1Stream.body
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/event-stream" }),
+          body: attempt2Stream.body
+        })
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          modelId: "gemini-3.8-flash",
+          requestId: "req-sse-503-recover",
+          fetchFn: mockFetch as any
+        })
+
+        await jest.advanceTimersByTimeAsync(1500)
+        const result = await promise
+
+        expect(result).toEqual(validGeminiOutput)
+        expect(mockFetch).toHaveBeenCalledTimes(2)
+        expect(mockFetch.mock.calls[0][0]).toBe(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        )
+        expect(mockFetch.mock.calls[1][0]).toBe(
+          "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        )
+        expect(attempt1Stream.cancel).toHaveBeenCalled()
+        expect(attempt1Stream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(attempt2Stream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Upstream Gemini API error encountered:",
+          expect.objectContaining({
+            requestId: "req-sse-503-recover",
+            modelId: "gemini-3.8-flash",
+            attempt: 1,
+            source: "sse_error",
+            willRetry: true,
+            upstreamStatus: 503,
+            mappedStatus: 502,
+            chunkCount: 1,
+            eventCount: 1
+          })
+        )
+        expect(infoSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini copy completed:",
+          expect.objectContaining({
+            requestId: "req-sse-503-recover",
+            modelId: "gemini-3.8-flash",
+            attempt: 2,
+            streamMode: "sse"
+          })
+        )
+      } finally {
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it.each([
+      {
+        upstreamCode: 429,
+        upstreamStatus: "RESOURCE_EXHAUSTED",
+        expectedStatus: 429,
+        expectedCode: "RATE_LIMIT_EXCEEDED"
+      },
+      {
+        upstreamCode: 404,
+        upstreamStatus: "NOT_FOUND",
+        expectedStatus: 404,
+        expectedCode: "MODEL_NOT_AVAILABLE"
+      },
+      {
+        upstreamCode: 400,
+        upstreamStatus: "INVALID_ARGUMENT",
+        expectedStatus: 400,
+        expectedCode: "INVALID_API_KEY_OR_REQUEST"
+      }
+    ])(
+      "does not retry non-retryable mid-stream SSE $upstreamCode error event and preserves selected model",
+      async ({ upstreamCode, upstreamStatus, expectedStatus, expectedCode }) => {
+        jest.useFakeTimers()
+        const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+        const stream = createMockSseBody([
+          `data: ${JSON.stringify({
+            error: {
+              code: upstreamCode,
+              status: upstreamStatus,
+              message: `Error with key=${sensitiveKey} at https://generativelanguage.googleapis.com`
+            }
+          })}\n\n`
+        ])
+        const mockFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/event-stream" }),
+          body: stream.body
+        })
+
+        try {
+          await expect(
+            generateAdvertisingCopy({
+              request: validRequest,
+              apiKey: sensitiveKey,
+              modelId: "gemini-2.5-flash",
+              requestId: `req-sse-${upstreamCode}`,
+              fetchFn: mockFetch as any
+            })
+          ).rejects.toMatchObject({
+            status: expectedStatus,
+            code: expectedCode
+          })
+
+          expect(mockFetch).toHaveBeenCalledTimes(1)
+          expect(stream.cancel).toHaveBeenCalled()
+          expect(stream.releaseLock).toHaveBeenCalledTimes(1)
+          expect(jest.getTimerCount()).toBe(0)
+
+          expect(errorSpy).toHaveBeenCalledWith(
+            "Upstream Gemini API error encountered:",
+            expect.objectContaining({
+              requestId: `req-sse-${upstreamCode}`,
+              modelId: "gemini-2.5-flash",
+              source: "sse_error",
+              willRetry: false,
+              upstreamStatus: upstreamCode,
+              mappedStatus: expectedStatus,
+              errorCategory: expectedCode
+            })
+          )
+          const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+          expect(serializedLogs).not.toContain(sensitiveKey)
+          expect(serializedLogs).not.toContain("generativelanguage.googleapis.com")
+        } finally {
+          errorSpy.mockRestore()
+        }
+      }
+    )
+
+    it("rejects malformed/truncated SSE JSON with 502 MALFORMED_AI_RESPONSE and never returns partial JSON", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const truncatedStream = createMockSseBody([
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ text: '{"headline":"Partial Headline' }]
+              }
+            }
+          ]
+        })}\n\n`,
+        'data: {"candidates":[{"content":{"parts":[{"text":"truncated\n\n'
+      ])
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "text/event-stream" }),
+        body: truncatedStream.body
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-sse-malformed",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "MALFORMED_AI_RESPONSE"
+        })
+
+        expect(truncatedStream.cancel).toHaveBeenCalled()
+        expect(truncatedStream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Gemini returned non-JSON response:",
+          expect.objectContaining({
+            requestId: "req-sse-malformed",
+            errorCategory: "MALFORMED_AI_RESPONSE",
+            streamMode: "sse",
+            malformedErrorType: "SSE_EVENT_JSON"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("rejects thought-only or [DONE]-only SSE stream with 502 EMPTY_CANDIDATE", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const thoughtOnlyStream = createMockSseBody([
+        `data: ${JSON.stringify({
+          candidates: [
+            {
+              content: {
+                parts: [{ thought: true, text: "thinking without answer" }]
+              },
+              finishReason: "MAX_TOKENS"
+            }
+          ]
+        })}\n\n`,
+        "data: [DONE]\n\n"
+      ])
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "text/event-stream" }),
+        body: thoughtOnlyStream.body
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-sse-empty",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "EMPTY_CANDIDATE"
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "Gemini returned no content candidate:",
+          expect.objectContaining({
+            requestId: "req-sse-empty",
+            errorCategory: "EMPTY_CANDIDATE",
+            streamMode: "sse",
+            thoughtPartCount: 1,
+            textPartCount: 0,
+            blockReason: "MAX_TOKENS"
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("cancels reader, cleans up timers, and logs response_body 504 TIMEOUT when SSE stream stalls mid-body", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const stallingStream = createMockSseBody(
+        [
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ thought: true, text: "thinking..." }] } }]
+          })}\n\n`
+        ],
+        { hangAfterAllChunks: true }
+      )
+      const mockFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers({ "content-type": "text/event-stream" }),
+                body: stallingStream.body
+              })
+            }, 500)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: sensitiveKey,
+          requestId: "req-sse-stall-timeout",
+          timeoutMs: 10000,
+          fetchFn: mockFetch as any
+        })
+
+        const rejectionExpectation = expect(promise).rejects.toMatchObject({
+          status: 504,
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 10 seconds. Please try again."
+        })
+
+        await jest.advanceTimersByTimeAsync(10000)
+        await rejectionExpectation
+
+        expect(stallingStream.cancel).toHaveBeenCalled()
+        expect(stallingStream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-sse-stall-timeout",
+            provider: "Google Gemini",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "TIMEOUT",
+            upstreamStatus: 200,
+            mappedStatus: 504,
+            timeoutMs: 10000,
+            phase: "response_body",
+            headersDurationMs: expect.any(Number),
+            streamDurationMs: expect.any(Number)
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("releases reader lock, cleans up timers, and maps SSE reader interruption to 502 UPSTREAM_NETWORK_ERROR", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const streamErr: any = new TypeError("Terminated")
+      streamErr.cause = { code: "ECONNRESET", errno: -104, syscall: "read" }
+
+      const brokenSseStream = createMockSseBody(
+        [
+          `data: ${JSON.stringify({
+            candidates: [{ content: { parts: [{ text: '{"headline":"incomplete' }] } }]
+          })}\n\n`
+        ],
+        { rejectAfterChunks: streamErr }
+      )
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: new Headers({ "content-type": "text/event-stream" }),
+        body: brokenSseStream.body
+      })
+
+      try {
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: sensitiveKey,
+            requestId: "req-sse-network-drop",
+            fetchFn: mockFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_NETWORK_ERROR"
+        })
+
+        expect(brokenSseStream.releaseLock).toHaveBeenCalledTimes(1)
+        expect(jest.getTimerCount()).toBe(0)
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini response read failure:",
+          expect.objectContaining({
+            requestId: "req-sse-network-drop",
+            modelId: "gemini-3.8-flash",
+            errorCategory: "UPSTREAM_NETWORK_ERROR",
+            upstreamStatus: 200,
+            mappedStatus: 502,
+            errorName: "TypeError",
+            causeCode: "ECONNRESET",
+            headersDurationMs: expect.any(Number),
+            streamDurationMs: expect.any(Number)
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
     })
   })
 })

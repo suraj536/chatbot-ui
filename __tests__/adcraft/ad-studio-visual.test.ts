@@ -6,6 +6,7 @@ import {
   isValidRasterImageDataUrl,
   MIN_BACKGROUND_PROMPT_LENGTH,
   MAX_BACKGROUND_PROMPT_LENGTH,
+  DEFAULT_VISUAL_PROVIDER,
   DEFAULT_VISUAL_MODEL,
   MAX_BACKGROUND_HISTORY,
   MAX_STABILITY_SEED,
@@ -978,7 +979,7 @@ describe("Phase A4.3 — Stability AI Background Generation Integration", () => 
       })
 
       it("[A4.3-002] aborts pending background fetch on hook unmount and suppresses late post-unmount state updates", async () => {
-        let capturedSignal: AbortSignal | null | undefined
+        let capturedSignal: AbortSignal | undefined
         let resolveFetch: ((val: any) => void) | undefined
         const pendingPromise = new Promise(resolve => {
           resolveFetch = resolve
@@ -989,7 +990,7 @@ describe("Phase A4.3 — Stability AI Background Generation Integration", () => 
           return pendingPromise
         }) as any
 
-        const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+        const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => { })
 
         const { result, unmount } = renderHook(() =>
           useAdStudio({
@@ -1238,6 +1239,230 @@ describe("Phase A4.3 — Stability AI Background Generation Integration", () => 
         expect(regenBtns.length).toBeGreaterThanOrEqual(1)
         regenBtns.forEach(btn => expect(statusRegion.contains(btn)).toBe(false))
         expect(statusRegion.contains(ackCheckbox)).toBe(false)
+      })
+    })
+
+    // ========================================================================
+    // 7. CHECKPOINT 1 — MULTI-PROVIDER CLOUDFLARE WORKERS AI REGRESSION TESTS
+    // ========================================================================
+    describe("Checkpoint 1 — Multi-Provider Selection & Cloudflare Integration", () => {
+      it("validates Cloudflare provider/model rules and ignores Stability-only seed/negativePrompt when Cloudflare is selected", () => {
+        const cfValid = validateConfigStep3({
+          backgroundPrompt: "Commercial minimalist espresso table bathed in warm studio light",
+          visualProvider: "cloudflare",
+          visualModel: "@cf/black-forest-labs/flux-2-klein-9b",
+          negativePrompt: "X".repeat(501),
+          visualSeed: "not-a-number"
+        })
+        expect(cfValid.valid).toBe(true)
+        expect(cfValid.parsedSeed).toBeUndefined()
+
+        const mismatched = validateConfigStep3({
+          backgroundPrompt: "Commercial minimalist espresso table bathed in warm studio light",
+          visualProvider: "cloudflare",
+          visualModel: "stability-image-ultra"
+        })
+        expect(mismatched.valid).toBe(false)
+        expect(mismatched.errors.visualModel).toContain("not supported by provider")
+      })
+
+      it("manages provider switching, omits unsupported params on Cloudflare fetch, stores JPEG output, and resets back to Stability", async () => {
+        const fetchMock = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              image: {
+                base64: "mockJpegBase64",
+                dataUrl: "data:image/jpeg;base64,LzlqLzRBQVF=",
+                format: "jpeg",
+                aspectRatio: "1:1",
+                finishReason: "SUCCESS",
+                width: 1024,
+                height: 1024
+              },
+              format: {
+                name: "square",
+                label: "Square (1:1)",
+                width: 1080,
+                height: 1080,
+                aspectRatio: "1:1",
+                stabilityAspectRatio: "1:1",
+                generatedWidth: 1024,
+                generatedHeight: 1024
+              },
+              metadata: {
+                provider: "cloudflare",
+                model: "@cf/black-forest-labs/flux-2-klein-9b",
+                generatedAt: "2026-11-26T13:50:00Z",
+                promptLength: 75
+              }
+            }
+          })
+        })
+        global.fetch = fetchMock as any
+
+        const { result } = renderHook(() =>
+          useAdStudio({
+            currentStep: 3,
+            config: {
+              ...initialStudioConfig,
+              productName: "Artisan Coffee",
+              productDescription: "Small-batch roasted coffee blend",
+              format: "square"
+            },
+            generatedCopy: mockCopy,
+            editableCopy: validEditableCopy,
+            negativePrompt: "extra mugs",
+            visualSeed: "42"
+          })
+        )
+
+        expect(result.current.visualProvider).toBe(DEFAULT_VISUAL_PROVIDER)
+        expect(result.current.visualModel).toBe(DEFAULT_VISUAL_MODEL)
+
+        // Switch provider to Cloudflare -> auto-selects FLUX.2 Klein 9B
+        act(() => {
+          result.current.handleVisualProviderChange("cloudflare")
+        })
+        expect(result.current.visualProvider).toBe("cloudflare")
+        expect(result.current.visualModel).toBe(
+          "@cf/black-forest-labs/flux-2-klein-9b"
+        )
+
+        let ok = false
+        await act(async () => {
+          ok = await result.current.handleGenerateVisual(
+            "11111111-2222-4333-8444-555555555555"
+          )
+        })
+        expect(ok).toBe(true)
+
+        const sentBody = JSON.parse(fetchMock.mock.calls[0][1].body)
+        expect(sentBody).toEqual({
+          provider: "cloudflare",
+          backgroundPrompt: validEditableCopy.backgroundPrompt,
+          format: "square",
+          model: "@cf/black-forest-labs/flux-2-klein-9b",
+          workspaceId: "11111111-2222-4333-8444-555555555555"
+        })
+        expect(sentBody.negativePrompt).toBeUndefined()
+        expect(sentBody.seed).toBeUndefined()
+
+        expect(result.current.selectedBackground?.providerUsed).toBe("cloudflare")
+        expect(result.current.selectedBackground?.modelUsed).toBe(
+          "@cf/black-forest-labs/flux-2-klein-9b"
+        )
+        expect(result.current.selectedBackground?.visual.format).toBe("jpeg")
+        expect(result.current.selectedBackground?.visual.width).toBe(1024)
+        expect(result.current.selectedBackground?.visual.height).toBe(1024)
+
+        // Reset reverts back to default Stability AI provider and model cleanly
+        act(() => {
+          result.current.reset()
+        })
+        expect(result.current.visualProvider).toBe("stability")
+        expect(result.current.visualModel).toBe("stability-image-ultra")
+        expect(result.current.selectedBackground).toBeNull()
+      })
+
+      it("renders provider selector, updates model & limitations notice cleanly for Cloudflare, and triggers generation CTA", () => {
+        const onProviderChange = jest.fn()
+        const onGenerate = jest.fn().mockResolvedValue(true)
+
+        const { getByRole, getByText, queryByText, rerender } = render(
+          React.createElement(AdStudioVisualStep, {
+            ...baseProps,
+            visualProvider: "stability",
+            onVisualProviderChange: onProviderChange,
+            onGenerateVisual: onGenerate
+          })
+        )
+
+        const stabilityProviderRadio = getByRole("radio", {
+          name: /Stability AI/i
+        }) as HTMLInputElement
+        const cloudflareProviderRadio = getByRole("radio", {
+          name: /Cloudflare Workers AI/i
+        }) as HTMLInputElement
+
+        expect(stabilityProviderRadio.checked).toBe(true)
+        expect(cloudflareProviderRadio.checked).toBe(false)
+        expect(getByRole("button", { name: /Advanced Generation Options/i })).toBeTruthy()
+
+        fireEvent.click(cloudflareProviderRadio)
+        expect(onProviderChange).toHaveBeenCalledWith("cloudflare")
+
+        rerender(
+          React.createElement(AdStudioVisualStep, {
+            ...baseProps,
+            visualProvider: "cloudflare",
+            visualModel: "@cf/black-forest-labs/flux-2-klein-9b",
+            onVisualProviderChange: onProviderChange,
+            onGenerateVisual: onGenerate
+          })
+        )
+
+        expect(getByText("Cloudflare Workers AI Model")).toBeTruthy()
+        expect(
+          getByRole("radio", { name: /FLUX\.2 \[klein\] 9B/i })
+        ).toBeTruthy()
+        expect(getByText("@cf/black-forest-labs/flux-2-klein-9b")).toBeTruthy()
+        expect(getByText("1024 × 1024 px (1:1)")).toBeTruthy()
+        expect(
+          getByText(/Capabilities & Limitations/i)
+        ).toBeTruthy()
+        expect(
+          queryByText(/Advanced Generation Options/i)
+        ).toBeNull()
+
+        const cfGenerateBtn = getByRole("button", {
+          name: /Generate Background with Cloudflare Workers AI/i
+        })
+        fireEvent.click(cfGenerateBtn)
+        expect(onGenerate).toHaveBeenCalled()
+      })
+
+      it("renders JPEG generated background metadata cleanly in Cloudflare preview card", () => {
+        const cfItem: GeneratedBackgroundItem = {
+          id: "bg-cf-1",
+          visual: {
+            base64: "LzlqLw==",
+            dataUrl: "data:image/jpeg;base64,LzlqLw==",
+            format: "jpeg",
+            aspectRatio: "1.91:1",
+            finishReason: "SUCCESS",
+            width: 1344,
+            height: 704
+          },
+          promptUsed: validEditableCopy.backgroundPrompt,
+          negativePromptUsed: "",
+          formatUsed: "landscape",
+          providerUsed: "cloudflare",
+          modelUsed: "@cf/black-forest-labs/flux-2-klein-9b",
+          width: 1200,
+          height: 628,
+          aspectRatio: "1.91:1",
+          stabilityAspectRatio: "16:9",
+          generatedAt: "2026-11-26T13:55:00Z"
+        }
+
+        const { getByText } = render(
+          React.createElement(AdStudioVisualStep, {
+            ...baseProps,
+            config: { ...baseProps.config, format: "landscape" },
+            visualProvider: "cloudflare",
+            visualModel: "@cf/black-forest-labs/flux-2-klein-9b",
+            generatedBackgrounds: [cfItem],
+            selectedBackground: cfItem
+          })
+        )
+
+        expect(getByText("Generated with Cloudflare Workers AI")).toBeTruthy()
+        expect(getByText("FLUX.2 Klein 9B")).toBeTruthy()
+        expect(getByText("jpeg")).toBeTruthy()
+        expect(getByText("1344 × 704")).toBeTruthy()
       })
     })
   })

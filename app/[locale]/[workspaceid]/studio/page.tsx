@@ -1,11 +1,25 @@
-"use client"
-
 import { AdStudio } from "@/components/adcraft/ad-studio"
-import { useParams } from "next/navigation"
+import {
+  resolveDefaultCopyModel,
+  resolveDefaultCopyProvider
+} from "@/types/adcraft"
 
-export default function StudioPage() {
-  const params = useParams()
-  const workspaceId = (params?.workspaceid as string) || ""
+export const dynamic = "force-dynamic"
 
-  return <AdStudio workspaceId={workspaceId} />
+export default function StudioPage({
+  params
+}: {
+  params: { workspaceid: string }
+}) {
+  const workspaceId = params?.workspaceid || ""
+  const defaultCopyProvider = resolveDefaultCopyProvider()
+  const defaultCopyModel = resolveDefaultCopyModel(defaultCopyProvider)
+
+  return (
+    <AdStudio
+      workspaceId={workspaceId}
+      defaultCopyProvider={defaultCopyProvider}
+      defaultCopyModel={defaultCopyModel}
+    />
+  )
 }

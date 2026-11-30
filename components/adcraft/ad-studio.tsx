@@ -1,13 +1,19 @@
 "use client"
 
-import React, { FC, useContext } from "react"
+import React, { FC, useCallback, useContext } from "react"
 import { useRouter } from "next/navigation"
 import { ChatbotUIContext } from "@/context/context"
-import { AD_FORMATS } from "@/types/adcraft"
+import {
+  AD_FORMATS,
+  CopyProvider,
+  SupportedCopyModel
+} from "@/types/adcraft"
 import { useAdStudio } from "@/lib/adcraft/use-ad-studio"
 import { AdStudioConfigStep } from "./ad-studio-config-step"
 import { AdStudioCopyStep } from "./ad-studio-copy-step"
 import { AdStudioVisualStep } from "./ad-studio-visual-step"
+import { AdStudioComposeStep } from "./ad-studio-compose-step"
+import { AdCanvasPreview } from "./ad-canvas-preview"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import {
@@ -32,9 +38,15 @@ import { cn } from "@/lib/utils"
 
 export interface AdStudioProps {
   workspaceId: string
+  defaultCopyProvider?: CopyProvider
+  defaultCopyModel?: SupportedCopyModel
 }
 
-export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
+export const AdStudio: FC<AdStudioProps> = ({
+  workspaceId,
+  defaultCopyProvider,
+  defaultCopyModel
+}) => {
   const router = useRouter()
   const { selectedWorkspace } = useContext(ChatbotUIContext)
 
@@ -45,11 +57,16 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
     logoImage,
     validationErrors,
     navigationError,
+    copyProvider,
+    copyModel,
     generatedCopy,
+    generatedCopyMeta,
     editableCopy,
     isGeneratingCopy,
     copyGenerationError,
+    copyGenerationErrorDetails,
     isCopyStale,
+    visualProvider,
     visualModel,
     negativePrompt,
     visualSeed,
@@ -62,31 +79,75 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
     isVisualFormatStale,
     isVisualStale,
     staleVisualAcknowledged,
+    variations,
+    activeVariationId,
+    activeVariation,
+    activeVariationBackground,
+    compositionStyling,
+    editableBadgeText,
+    compositionInput,
+    compositionInputError,
+    exportFormat,
+    exportQuality,
+    isExporting,
+    exportError,
+    lastExportResult,
+    lastBatchExportSummary,
     handleConfigChange,
     handleProductImageSelect,
     handleProductImageRemove,
     handleLogoImageSelect,
     handleLogoImageRemove,
+    handleCopyProviderChange,
+    handleCopyModelChange,
     handleGenerateCopy,
     handleCopyFieldChange,
     handleSelectHeadlineAlternative,
     handleSelectCopyAlternative,
     handleGenerateVisual,
     handleBackgroundPromptChange,
+    handleVisualProviderChange,
     handleVisualModelChange,
     handleNegativePromptChange,
     handleVisualSeedChange,
     handleSelectBackground,
     handleRevertPromptToSelected,
     handleAcknowledgeStaleVisual,
+    handleSelectVariation,
+    handleGeneratePresetVariations,
+    handleAddVariation,
+    handleRenameVariation,
+    handleDeleteVariation,
+    handleRestoreVariation,
+    handleVariationBackgroundChange,
+    handleRegenerateVariationCopyAI,
+    handleCompositionStyleChange,
+    handleCompositionStylePatch,
+    handleEditableBadgeTextChange,
+    handleRestoreCopyFromGenerated,
+    handleResetCompositionStyling,
+    handleExportFormatChange,
+    handleExportQualityChange,
+    handleExportAd,
+    handleExportAllVariations,
     handleNextStep,
     handlePrevStep,
     goToStep,
     clearNavigationError
-  } = useAdStudio()
+  } = useAdStudio(undefined, { defaultCopyProvider, defaultCopyModel })
+
+  const handleRegenerateVariationWithWorkspace = useCallback(
+    () => handleRegenerateVariationCopyAI(selectedWorkspace?.id),
+    [handleRegenerateVariationCopyAI, selectedWorkspace?.id]
+  )
 
   const currentFormat = AD_FORMATS[config.format]
   const isLandscape = config.format === "landscape"
+  const isLandscapeRightCopy =
+    isLandscape && compositionStyling.textPlacement === "right"
+  const previewTextColor =
+    compositionStyling.customTextColor ||
+    (compositionStyling.textColor === "dark" ? "#1A1A1A" : undefined)
   const showNavigationAlert =
     Boolean(navigationError) &&
     !(currentStep === 2 && navigationError === copyGenerationError) &&
@@ -103,15 +164,29 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
     {
       number: 2,
       title: "Ad Copy Generation",
-      description: "Gemini structured copy & prompts",
+      description:
+        copyProvider === "template"
+          ? "Deterministic template copy draft (Non-AI)"
+          : copyProvider === "gemini"
+            ? "Google Gemini backup structured copy"
+            : "Cloudflare Workers AI structured copy",
       icon: IconFileText,
       status: currentStep === 2 ? "current" : generatedCopy ? "completed" : "pending",
-      badge: generatedCopy ? (isCopyStale ? "Outdated" : "Generated") : undefined
+      badge: generatedCopy
+        ? isCopyStale
+          ? "Outdated"
+          : generatedCopyMeta?.source === "template"
+            ? "Template"
+            : "Generated"
+        : undefined
     },
     {
       number: 3,
       title: "Background Generation",
-      description: "Stability AI visual rendering",
+      description:
+        visualProvider === "cloudflare"
+          ? "Cloudflare Workers AI visual rendering"
+          : "Stability AI visual rendering",
       icon: IconPhoto,
       status: currentStep === 3 ? "current" : selectedBackground ? "completed" : "pending",
       badge: selectedBackground
@@ -123,10 +198,10 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
     {
       number: 4,
       title: "Composition & Export",
-      description: "Canvas rendering & creative export",
+      description: "Edit copy, layout, styling & export",
       icon: IconLayersIntersect,
-      status: currentStep === 4 ? "current" : "pending",
-      badge: "Phase A4.4"
+      status: currentStep === 4 ? "current" : lastExportResult ? "completed" : "pending",
+      badge: lastExportResult ? "Exported" : currentStep === 4 ? "Editing" : undefined
     }
   ]
 
@@ -292,15 +367,21 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
             <AdStudioCopyStep
               workspaceId={workspaceId}
               config={config}
+              copyProvider={copyProvider}
+              copyModel={copyModel}
               generatedCopy={generatedCopy}
+              generatedCopyMeta={generatedCopyMeta}
               editableCopy={editableCopy}
               isGeneratingCopy={isGeneratingCopy}
               copyGenerationError={copyGenerationError}
+              copyGenerationErrorDetails={copyGenerationErrorDetails}
               isCopyStale={isCopyStale}
+              onCopyProviderChange={handleCopyProviderChange}
+              onCopyModelChange={handleCopyModelChange}
               onCopyFieldChange={handleCopyFieldChange}
               onSelectHeadlineAlternative={handleSelectHeadlineAlternative}
               onSelectCopyAlternative={handleSelectCopyAlternative}
-              onGenerateCopy={() => handleGenerateCopy(workspaceId)}
+              onGenerateCopy={override => handleGenerateCopy(workspaceId, override)}
               onPrevStep={handlePrevStep}
               onNextStep={handleNextStep}
             />
@@ -311,6 +392,7 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
               workspaceId={workspaceId}
               config={config}
               backgroundPrompt={editableCopy.backgroundPrompt}
+              visualProvider={visualProvider}
               visualModel={visualModel}
               negativePrompt={negativePrompt}
               visualSeed={visualSeed}
@@ -324,6 +406,7 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
               isVisualStale={isVisualStale}
               staleVisualAcknowledged={staleVisualAcknowledged}
               onBackgroundPromptChange={handleBackgroundPromptChange}
+              onVisualProviderChange={handleVisualProviderChange}
               onVisualModelChange={handleVisualModelChange}
               onNegativePromptChange={handleNegativePromptChange}
               onVisualSeedChange={handleVisualSeedChange}
@@ -337,28 +420,55 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
           )}
 
           {currentStep === 4 && (
-            <Card className="border-dashed">
-              <CardHeader>
-                <div className="flex items-center justify-between">
-                  <Badge variant="secondary">Upcoming Milestone</Badge>
-                  <Button variant="ghost" size="sm" onClick={handlePrevStep}>
-                    <IconArrowLeft className="mr-1 size-3.5" />
-                    Back to Background Generation
-                  </Button>
-                </div>
-                <CardTitle className="mt-2 text-xl">
-                  Step 4: Composition Engine & Export
-                </CardTitle>
-                <CardDescription>
-                  This milestone renders the composed creative using the Phase A3 HTML5 Canvas engine, applying text styling, badge placement, and product layering for high-resolution PNG export.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <p className="text-muted-foreground text-xs italic">
-                  Note: Composition engine integration will be wired in Phase A4.4.
-                </p>
-              </CardContent>
-            </Card>
+            <AdStudioComposeStep
+              config={config}
+              generatedCopy={generatedCopy}
+              editableCopy={editableCopy}
+              editableBadgeText={editableBadgeText}
+              productImage={productImage}
+              logoImage={logoImage}
+              compositionStyling={compositionStyling}
+              compositionInput={compositionInput}
+              compositionInputError={compositionInputError}
+              exportFormat={exportFormat}
+              exportQuality={exportQuality}
+              isExporting={isExporting}
+              exportError={exportError}
+              lastExportResult={lastExportResult}
+              showInlinePreview={false}
+              variations={variations}
+              activeVariationId={activeVariationId}
+              activeVariationName={activeVariation.name}
+              generatedBackgrounds={generatedBackgrounds}
+              selectedBackground={selectedBackground}
+              lastBatchExportSummary={lastBatchExportSummary}
+              copyProvider={copyProvider}
+              copyModel={copyModel}
+              isGeneratingCopy={isGeneratingCopy}
+              copyGenerationError={copyGenerationError}
+              onCopyFieldChange={handleCopyFieldChange}
+              onSelectHeadlineAlternative={handleSelectHeadlineAlternative}
+              onSelectCopyAlternative={handleSelectCopyAlternative}
+              onEditableBadgeTextChange={handleEditableBadgeTextChange}
+              onStyleChange={handleCompositionStyleChange}
+              onStylePatch={handleCompositionStylePatch}
+              onProductImageSelect={handleProductImageSelect}
+              onRestoreCopyFromGenerated={handleRestoreCopyFromGenerated}
+              onResetCompositionStyling={handleResetCompositionStyling}
+              onExportFormatChange={handleExportFormatChange}
+              onExportQualityChange={handleExportQualityChange}
+              onExportAd={handleExportAd}
+              onSelectVariation={handleSelectVariation}
+              onGeneratePresetVariations={handleGeneratePresetVariations}
+              onAddVariation={handleAddVariation}
+              onRenameVariation={handleRenameVariation}
+              onDeleteVariation={handleDeleteVariation}
+              onRestoreVariation={handleRestoreVariation}
+              onVariationBackgroundChange={handleVariationBackgroundChange}
+              onRegenerateVariationCopyAI={handleRegenerateVariationWithWorkspace}
+              onExportAllVariations={handleExportAllVariations}
+              onPrevStep={handlePrevStep}
+            />
           )}
         </div>
 
@@ -367,191 +477,226 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
           <div className="sticky top-6 space-y-4">
             <Card>
               <CardHeader className="pb-3">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <CardTitle className="text-base font-semibold">
-                    Creative Preview Frame
+                    {currentStep === 4
+                      ? "Live Canvas Composition"
+                      : "Creative Preview Frame"}
                   </CardTitle>
-                  <Badge variant="outline" className="text-xs">
-                    {currentFormat.aspectRatio}
-                  </Badge>
+                  <div className="flex items-center gap-1.5">
+                    {currentStep === 4 && (
+                      <Badge variant="secondary" className="max-w-[140px] truncate text-[11px]">
+                        {activeVariation.name}
+                      </Badge>
+                    )}
+                    <Badge variant="outline" className="text-xs">
+                      {currentFormat.aspectRatio}
+                    </Badge>
+                  </div>
                 </div>
                 <CardDescription className="text-xs">
                   {currentFormat.label} — {currentFormat.width} × {currentFormat.height} px
                 </CardDescription>
               </CardHeader>
               <CardContent>
-                {/* Visual Canvas Mockup Frame */}
-                <div className="bg-muted/40 relative flex w-full items-center justify-center overflow-hidden rounded-lg border-2 border-dashed p-4">
-                  <div
-                    className={cn(
-                      "bg-background relative flex w-full max-w-[340px] flex-col items-center justify-center overflow-hidden rounded-md border shadow-sm transition-all",
-                      config.format === "square" && "aspect-square",
-                      config.format === "portrait" && "aspect-[4/5]",
-                      config.format === "story" && "aspect-[9/16]",
-                      config.format === "landscape" && "aspect-[1.91/1]"
-                    )}
-                  >
-                    {/* Background indicator or generated Stability AI visual */}
-                    {selectedBackground ? (
-                      <>
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={selectedBackground.visual.dataUrl}
-                          alt="Generated ad background preview"
-                          className="absolute inset-0 size-full object-cover"
-                        />
-                        <div className="bg-background/60 absolute inset-0 backdrop-blur-[1px]" />
-                      </>
-                    ) : (
-                      <div className="from-muted/20 via-background to-muted/40 absolute inset-0 bg-gradient-to-b" />
-                    )}
-
-                    {/* Logo thumbnail in corner if present */}
-                    {logoImage.dataUrl && (
-                      <div className="bg-background/80 shadow-xs backdrop-blur-xs absolute left-3 top-3 z-10 flex size-9 items-center justify-center rounded border p-1">
-                        {/* eslint-disable-next-line @next/next/no-img-element */}
-                        <img
-                          src={logoImage.dataUrl}
-                          alt="Logo"
-                          className="size-full object-contain"
-                        />
-                      </div>
-                    )}
-
-                    {/* Offer badge if present */}
-                    {config.offer && (
-                      <div className="absolute right-3 top-3 z-10">
-                        <Badge variant="destructive" className="text-[10px] font-bold">
-                          {config.offer}
-                        </Badge>
-                      </div>
-                    )}
-
-                    {/* Product Image or Placeholder & Text Container */}
+                {currentStep === 4 ? (
+                  <AdCanvasPreview
+                    compositionInput={compositionInput}
+                    compositionInputError={compositionInputError}
+                  />
+                ) : (
+                  /* Visual Canvas Mockup Frame (Steps 1-3) */
+                  <div className="bg-muted/40 relative flex w-full items-center justify-center overflow-hidden rounded-lg border-2 border-dashed p-4">
                     <div
                       className={cn(
-                        "z-1 relative flex items-center justify-center text-center",
-                        isLandscape
-                          ? "w-full flex-row justify-around gap-3 px-4 py-3"
-                          : "flex-col p-4"
+                        "bg-background relative flex w-full max-w-[340px] flex-col items-center justify-center overflow-hidden rounded-md border shadow-sm transition-all",
+                        config.format === "square" && "aspect-square",
+                        config.format === "portrait" && "aspect-[4/5]",
+                        config.format === "story" && "aspect-[9/16]",
+                        config.format === "landscape" && "aspect-[1.91/1]"
                       )}
+                      style={
+                        compositionStyling.useSolidBackground &&
+                        compositionStyling.backgroundColor
+                          ? { backgroundColor: compositionStyling.backgroundColor }
+                          : undefined
+                      }
                     >
-                      {productImage.dataUrl ? (
+                      {/* Background indicator or generated AI visual */}
+                      {compositionStyling.useSolidBackground &&
+                      compositionStyling.backgroundColor ? (
                         <div
-                          className={cn(
-                            "relative shrink-0 overflow-hidden rounded-md",
-                            isLandscape ? "max-h-20 max-w-28" : "max-h-36 max-w-44"
-                          )}
-                        >
+                          className="absolute inset-0"
+                          style={{
+                            backgroundColor: compositionStyling.backgroundColor
+                          }}
+                        />
+                      ) : activeVariationBackground ? (
+                        <>
                           {/* eslint-disable-next-line @next/next/no-img-element */}
                           <img
-                            src={productImage.dataUrl}
-                            alt="Product"
-                            className="size-full object-contain drop-shadow-md"
+                            src={activeVariationBackground.visual.dataUrl}
+                            alt="Generated ad background preview"
+                            className="absolute inset-0 size-full object-cover"
                           />
-                        </div>
+                          <div className="bg-background/60 absolute inset-0 backdrop-blur-[1px]" />
+                        </>
                       ) : (
-                        <div className="flex shrink-0 flex-col items-center">
-                          <div
-                            className={cn(
-                              "bg-muted/60 flex items-center justify-center rounded-full",
-                              isLandscape ? "mb-1 size-8" : "mb-2 size-12"
-                            )}
-                          >
-                            <IconPhoto
-                              className={cn(
-                                "text-muted-foreground/60",
-                                isLandscape ? "size-4" : "size-6"
-                              )}
-                            />
-                          </div>
-                          <p
-                            className={cn(
-                              "text-muted-foreground font-medium",
-                              isLandscape ? "text-[10px]" : "text-xs"
-                            )}
-                          >
-                            Product Image Placeholder
-                          </p>
-                          {!isLandscape && (
-                            <p className="text-muted-foreground/75 mt-0.5 text-[10px]">
-                              Upload an asset to preview placement
-                            </p>
-                          )}
+                        <div className="from-muted/20 via-background to-muted/40 absolute inset-0 bg-gradient-to-b" />
+                      )}
+
+                      {/* Logo thumbnail in corner if present */}
+                      {logoImage.dataUrl && compositionStyling.showLogo !== false && (
+                        <div className="bg-background/80 shadow-xs backdrop-blur-xs absolute left-3 top-3 z-10 flex size-9 items-center justify-center rounded border p-1">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img
+                            src={logoImage.dataUrl}
+                            alt="Logo"
+                            className="size-full object-contain"
+                          />
                         </div>
                       )}
 
-                      {/* Text & Badges Stack */}
+                      {/* Offer / Promotional badge if present */}
+                      {editableBadgeText && compositionStyling.showBadge !== false && (
+                        <div className="absolute right-3 top-3 z-10">
+                          <Badge
+                            className="text-[10px] font-bold"
+                            style={{
+                              backgroundColor: compositionStyling.accentColor,
+                              color: compositionStyling.ctaTextColor || "#FFFFFF"
+                            }}
+                          >
+                            {editableBadgeText}
+                          </Badge>
+                        </div>
+                      )}
+
+                      {/* Product Image or Placeholder & Text Container */}
                       <div
                         className={cn(
-                          "flex flex-col",
+                          "z-1 relative flex items-center justify-center text-center",
                           isLandscape
-                            ? "min-w-0 flex-1 items-start text-left"
-                            : "items-center"
+                            ? isLandscapeRightCopy
+                              ? "w-full flex-row-reverse justify-around gap-3 px-4 py-3"
+                              : "w-full flex-row justify-around gap-3 px-4 py-3"
+                            : "flex-col p-4"
                         )}
                       >
-                        {/* Product Name / Generated Headline Display */}
-                        <p
-                          className={cn(
-                            "font-semibold",
-                            isLandscape
-                              ? "line-clamp-1 max-w-[140px] text-xs"
-                              : "mt-3 line-clamp-2 max-w-[220px] text-xs"
-                          )}
-                        >
-                          {editableCopy.headline || config.productName || "Product Title"}
-                        </p>
-
-                        {/* Description / Primary Text Snippet if present */}
-                        {(editableCopy.description || editableCopy.primaryText) && (
-                          <p
-                            className={cn(
-                              "text-muted-foreground line-clamp-2",
-                              isLandscape
-                                ? "mt-0.5 max-w-[140px] text-[9px]"
-                                : "mt-1 max-w-[220px] text-[10px]"
-                            )}
-                          >
-                            {editableCopy.description || editableCopy.primaryText}
-                          </p>
-                        )}
-
-                        {/* Price tag if present */}
-                        {config.price && (
-                          <p
-                            className={cn(
-                              "text-primary font-bold",
-                              isLandscape ? "text-[11px]" : "mt-1 text-xs"
-                            )}
-                          >
-                            {config.price}
-                          </p>
-                        )}
-
-                        {/* Call to action mockup */}
-                        {(editableCopy.callToAction || config.callToAction) && (
+                        {productImage.dataUrl && compositionStyling.showProduct !== false ? (
                           <div
                             className={cn(
-                              "bg-primary text-primary-foreground shadow-xs rounded font-semibold",
-                              isLandscape
-                                ? "mt-1 px-2 py-0.5 text-[9px]"
-                                : "mt-2 px-2.5 py-1 text-[10px]"
+                              "relative shrink-0 overflow-hidden rounded-md",
+                              isLandscape ? "max-h-20 max-w-28" : "max-h-36 max-w-44"
                             )}
                           >
-                            {editableCopy.callToAction || config.callToAction}
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              src={productImage.dataUrl}
+                              alt="Product"
+                              className="size-full object-contain drop-shadow-md"
+                            />
                           </div>
-                        )}
+                        ) : !productImage.dataUrl ? (
+                          <div className="flex shrink-0 flex-col items-center">
+                            <div
+                              className={cn(
+                                "bg-muted/60 flex items-center justify-center rounded-full",
+                                isLandscape ? "mb-1 size-8" : "mb-2 size-12"
+                              )}
+                            >
+                              <IconPhoto
+                                className={cn(
+                                  "text-muted-foreground/60",
+                                  isLandscape ? "size-4" : "size-6"
+                                )}
+                              />
+                            </div>
+                            <p
+                              className={cn(
+                                "text-muted-foreground font-medium",
+                                isLandscape ? "text-[10px]" : "text-xs"
+                              )}
+                            >
+                              Product Image Placeholder
+                            </p>
+                            {!isLandscape && (
+                              <p className="text-muted-foreground/75 mt-0.5 text-[10px]">
+                                Upload an asset to preview placement
+                              </p>
+                            )}
+                          </div>
+                        ) : null}
+
+                        {/* Text & Badges Stack */}
+                        <div
+                          className={cn(
+                            "flex flex-col",
+                            isLandscape
+                              ? "min-w-0 flex-1 items-start text-left"
+                              : "items-center"
+                          )}
+                        >
+                          {/* Product Name / Generated Headline Display */}
+                          <p
+                            className={cn(
+                              "font-semibold",
+                              isLandscape
+                                ? "line-clamp-1 max-w-[140px] text-xs"
+                                : "mt-3 line-clamp-2 max-w-[220px] text-xs"
+                            )}
+                            style={previewTextColor ? { color: previewTextColor } : undefined}
+                          >
+                            {editableCopy.headline || config.productName || "Product Title"}
+                          </p>
+
+                          {/* Description / Primary Text Snippet if present */}
+                          {((compositionStyling.showDescription !== false && editableCopy.description) ||
+                            editableCopy.primaryText) && (
+                            <p
+                              className={cn(
+                                "text-muted-foreground line-clamp-2",
+                                isLandscape
+                                  ? "mt-0.5 max-w-[140px] text-[9px]"
+                                  : "mt-1 max-w-[220px] text-[10px]"
+                              )}
+                              style={previewTextColor ? { color: previewTextColor } : undefined}
+                            >
+                              {(compositionStyling.showDescription !== false &&
+                                editableCopy.description) ||
+                                editableCopy.primaryText}
+                            </p>
+                          )}
+
+                          {/* Call to action mockup */}
+                          {(editableCopy.callToAction || config.callToAction) && (
+                            <div
+                              className={cn(
+                                "shadow-xs rounded font-semibold",
+                                isLandscape
+                                  ? "mt-1 px-2 py-0.5 text-[9px]"
+                                  : "mt-2 px-2.5 py-1 text-[10px]"
+                              )}
+                              style={{
+                                backgroundColor: compositionStyling.accentColor,
+                                color: compositionStyling.ctaTextColor || "#FFFFFF"
+                              }}
+                            >
+                              {editableCopy.callToAction || config.callToAction}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Platform & Tone Watermark */}
+                      <div className="bg-background/80 text-muted-foreground backdrop-blur-xs absolute bottom-2 flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px]">
+                        <span className="capitalize">{config.platform}</span>
+                        <span>•</span>
+                        <span className="capitalize">{config.tone}</span>
                       </div>
                     </div>
-
-                    {/* Platform & Tone Watermark */}
-                    <div className="bg-background/80 text-muted-foreground backdrop-blur-xs absolute bottom-2 flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px]">
-                      <span className="capitalize">{config.platform}</span>
-                      <span>•</span>
-                      <span className="capitalize">{config.tone}</span>
-                    </div>
                   </div>
-                </div>
+                )}
 
                 {/* Preview Metadata */}
                 <div className="bg-muted/20 mt-4 rounded-md border p-3 text-xs">
@@ -575,14 +720,22 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
                   </div>
                   {generatedCopy && (
                     <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
-                      <span>AI Copy Status</span>
+                      <span>
+                        {generatedCopyMeta?.source === "template"
+                          ? "Template Copy Status"
+                          : "AI Copy Status"}
+                      </span>
                       <span
                         className={cn(
                           "font-medium",
                           isCopyStale ? "text-amber-500" : "text-green-500"
                         )}
                       >
-                        {isCopyStale ? "Outdated (Step 1 Modified)" : "Generated & Synced"}
+                        {isCopyStale
+                          ? "Outdated (Step 1 Modified)"
+                          : generatedCopyMeta?.source === "template"
+                            ? "Template Draft (Non-AI)"
+                            : "Generated & Synced"}
                       </span>
                     </div>
                   )}
@@ -598,6 +751,22 @@ export const AdStudio: FC<AdStudioProps> = ({ workspaceId }) => {
                         {isVisualStale
                           ? "Outdated (Prompt/Format Changed)"
                           : "Generated & Synced"}
+                      </span>
+                    </div>
+                  )}
+                  {variations.length > 1 && (
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                      <span>Variations ({variations.length})</span>
+                      <span className="text-foreground max-w-[180px] truncate font-medium">
+                        {activeVariation.name}
+                      </span>
+                    </div>
+                  )}
+                  {lastExportResult && (
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                      <span>Last Export</span>
+                      <span className="text-foreground font-mono font-medium uppercase">
+                        {lastExportResult.format} ({lastExportResult.dimensions.width}×{lastExportResult.dimensions.height})
                       </span>
                     </div>
                   )}

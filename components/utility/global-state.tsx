@@ -146,8 +146,9 @@ export const GlobalState: FC<GlobalStateProps> = ({ children }) => {
 
       if (process.env.NEXT_PUBLIC_OLLAMA_URL) {
         const localModels = await fetchOllamaModels()
-        if (!localModels) return
-        setAvailableLocalModels(localModels)
+        if (localModels) {
+          setAvailableLocalModels(localModels)
+        }
       }
     })()
   }, [])

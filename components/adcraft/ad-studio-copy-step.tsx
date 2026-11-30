@@ -1,10 +1,25 @@
 "use client"
 
 import React, { FC, useState } from "react"
-import { GeneratedAdCopy, AD_FORMATS } from "@/types/adcraft"
+import {
+  AD_FORMATS,
+  CLOUDFLARE_COPY_MODEL_OPTIONS,
+  CopyProvider,
+  DEFAULT_COPY_PROVIDER,
+  GEMINI_COPY_MODEL_OPTIONS,
+  GeneratedAdCopy,
+  getCopyProviderForModel,
+  getDefaultCopyModelForProvider,
+  isSupportedCopyModel,
+  isSupportedCopyProvider,
+  SupportedCopyModel,
+  TEMPLATE_COPY_MODEL
+} from "@/types/adcraft"
 import {
   AdStudioConfig,
-  EditableAdCopy
+  CopyGenerationErrorDetails,
+  EditableAdCopy,
+  GeneratedCopyMetadata
 } from "@/lib/adcraft/use-ad-studio"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -33,18 +48,59 @@ import {
 } from "@tabler/icons-react"
 import { cn } from "@/lib/utils"
 
+const COPY_PROVIDER_OPTIONS: Array<{
+  id: CopyProvider
+  name: string
+  badge: string
+  description: string
+}> = [
+  {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    badge: "Primary",
+    description: "Fast Meta Llama structured copy generation with JSON schema mode"
+  },
+  {
+    id: "gemini",
+    name: "Google Gemini",
+    badge: "Backup",
+    description: "Alternative cloud LLM via Gemini SSE streaming"
+  },
+  {
+    id: "template",
+    name: "Deterministic Template",
+    badge: "Non-AI",
+    description: "Instant rule-based draft using strictly your Step 1 product inputs"
+  }
+]
+
+function getCopyProviderDisplayName(provider: CopyProvider): string {
+  if (provider === "gemini") return "Google Gemini"
+  if (provider === "template") return "Template Generator (Non-AI)"
+  return "Cloudflare Workers AI"
+}
+
 export interface AdStudioCopyStepProps {
   workspaceId: string
   config: AdStudioConfig
+  copyProvider?: CopyProvider
+  copyModel?: SupportedCopyModel
   generatedCopy: GeneratedAdCopy | null
+  generatedCopyMeta?: GeneratedCopyMetadata | null
   editableCopy: EditableAdCopy
   isGeneratingCopy: boolean
   copyGenerationError: string | null
+  copyGenerationErrorDetails?: CopyGenerationErrorDetails | null
   isCopyStale: boolean
+  onCopyProviderChange?: (provider: CopyProvider) => void
+  onCopyModelChange?: (model: SupportedCopyModel) => void
   onCopyFieldChange: (field: keyof EditableAdCopy, value: string) => void
   onSelectHeadlineAlternative: (headline: string) => void
   onSelectCopyAlternative: (primaryText: string) => void
-  onGenerateCopy: () => Promise<boolean>
+  onGenerateCopy: (override?: {
+    provider?: CopyProvider
+    model?: SupportedCopyModel
+  }) => Promise<boolean>
   onPrevStep: () => void
   onNextStep: () => void
 }
@@ -52,11 +108,17 @@ export interface AdStudioCopyStepProps {
 export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   workspaceId,
   config,
+  copyProvider,
+  copyModel,
   generatedCopy,
+  generatedCopyMeta,
   editableCopy,
   isGeneratingCopy,
   copyGenerationError,
+  copyGenerationErrorDetails,
   isCopyStale,
+  onCopyProviderChange,
+  onCopyModelChange,
   onCopyFieldChange,
   onSelectHeadlineAlternative,
   onSelectCopyAlternative,
@@ -66,6 +128,221 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null)
   const currentFormat = AD_FORMATS[config.format]
+  const activeProvider: CopyProvider = isSupportedCopyProvider(copyProvider)
+    ? copyProvider
+    : isSupportedCopyModel(copyModel)
+      ? getCopyProviderForModel(copyModel)
+      : DEFAULT_COPY_PROVIDER
+  const selectedCopyModel: SupportedCopyModel =
+    isSupportedCopyModel(copyModel) &&
+    getCopyProviderForModel(copyModel) === activeProvider
+      ? copyModel
+      : getDefaultCopyModelForProvider(activeProvider)
+  const activeModelOptions =
+    activeProvider === "gemini"
+      ? GEMINI_COPY_MODEL_OPTIONS
+      : activeProvider === "cloudflare"
+        ? CLOUDFLARE_COPY_MODEL_OPTIONS
+        : []
+  const selectedModelMeta =
+    activeModelOptions.find(option => option.id === selectedCopyModel) ||
+    activeModelOptions[0]
+  const providerDisplayName = getCopyProviderDisplayName(activeProvider)
+
+  const renderCopyErrorBanner = (title: string) => {
+    if (!copyGenerationError) return null
+    const errorCode = copyGenerationErrorDetails?.code
+    const requestId = copyGenerationErrorDetails?.requestId
+    const failedProvider = copyGenerationErrorDetails?.provider ?? activeProvider
+    const displayMessage =
+      errorCode === "UPSTREAM_SERVICE_UNAVAILABLE" &&
+      copyGenerationError ===
+        "Google Gemini service is temporarily unavailable. Please try again shortly."
+        ? "Gemini is temporarily unavailable. Please retry shortly."
+        : copyGenerationError
+    const diagnosticParts = [
+      `Provider: ${getCopyProviderDisplayName(failedProvider)}`,
+      errorCode ? `Error: ${errorCode}` : null,
+      requestId ? `Request ID: ${requestId}` : null
+    ].filter(Boolean)
+
+    return (
+      <div
+        role="alert"
+        className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border p-3.5 text-xs"
+      >
+        <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+        <div className="flex-1 space-y-2">
+          <div>
+            <p className="font-semibold">{title}</p>
+            <p className="text-muted-foreground mt-0.5">{displayMessage}</p>
+            {diagnosticParts.length > 0 && (
+              <p className="text-muted-foreground mt-1.5 font-mono text-[11px]">
+                {diagnosticParts.join(". ")}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2 pt-0.5">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => onGenerateCopy()}
+              className="bg-background text-foreground h-7 text-[11px]"
+            >
+              <IconRefresh className="mr-1 size-3" />
+              Retry {activeProvider === "gemini" ? "Gemini" : activeProvider === "cloudflare" ? "Cloudflare AI" : "Template"}
+            </Button>
+            {activeProvider !== "gemini" ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onGenerateCopy({ provider: "gemini" })}
+                className="bg-background text-foreground h-7 text-[11px]"
+              >
+                Use Backup: Google Gemini
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => onGenerateCopy({ provider: "cloudflare" })}
+                className="bg-background text-foreground h-7 text-[11px]"
+              >
+                Use Primary: Cloudflare AI
+              </Button>
+            )}
+            {activeProvider !== "template" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() =>
+                  onGenerateCopy({
+                    provider: "template",
+                    model: TEMPLATE_COPY_MODEL
+                  })
+                }
+                className="text-muted-foreground hover:text-foreground h-7 text-[11px]"
+              >
+                Use Template Draft (Non-AI)
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const renderProviderSelector = (groupName: string) => (
+    <fieldset className="space-y-2 text-left">
+      <legend className="text-foreground text-xs font-semibold">
+        Copy Generation Provider
+      </legend>
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        {COPY_PROVIDER_OPTIONS.map(opt => {
+          const isSelected = activeProvider === opt.id
+          return (
+            <label
+              key={opt.id}
+              className={cn(
+                "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border-2 p-2.5 text-left transition-all focus-within:ring-2 focus-within:ring-offset-2",
+                isSelected
+                  ? "border-primary bg-primary/5 shadow-xs"
+                  : "border-border bg-card hover:border-primary/40"
+              )}
+            >
+              <input
+                type="radio"
+                name={groupName}
+                value={opt.id}
+                checked={isSelected}
+                onChange={() => onCopyProviderChange?.(opt.id)}
+                className="sr-only"
+              />
+              <div className="flex w-full items-center justify-between gap-1.5">
+                <span className="text-foreground text-xs font-semibold">
+                  {opt.name}
+                </span>
+                <Badge
+                  variant={isSelected ? "secondary" : "outline"}
+                  className="h-4 px-1.5 text-[10px]"
+                >
+                  {opt.badge}
+                </Badge>
+              </div>
+              <span className="text-muted-foreground mt-1 text-[11px]">
+                {opt.description}
+              </span>
+            </label>
+          )
+        })}
+      </div>
+    </fieldset>
+  )
+
+  const renderModelSelector = (selectId: string, compact = false) => {
+    if (activeProvider === "template") {
+      return (
+        <div
+          className={cn(
+            "bg-muted/30 rounded-md border px-3 py-2 text-left text-[11px]",
+            compact ? "w-full sm:w-auto sm:max-w-[280px]" : "mx-auto w-full max-w-md"
+          )}
+        >
+          <p className="text-foreground font-medium">
+            Deterministic Template Mode (Non-AI)
+          </p>
+          <p className="text-muted-foreground mt-0.5">
+            Builds structured copy strictly from your Step 1 inputs without external AI calls.
+          </p>
+        </div>
+      )
+    }
+
+    const labelText =
+      activeProvider === "gemini" ? "Gemini Model (Backup)" : "Cloudflare AI Model (Primary)"
+    const ariaLabelText =
+      activeProvider === "gemini" ? "Gemini Copy Model" : "Cloudflare Copy Model"
+
+    return (
+      <div
+        className={cn(
+          "space-y-1.5 text-left",
+          compact ? "w-full sm:w-auto sm:min-w-[260px]" : "mx-auto w-full max-w-md"
+        )}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <Label htmlFor={selectId} className="text-xs font-semibold">
+            {labelText}
+          </Label>
+          <span className="text-muted-foreground font-mono text-[11px]">
+            {selectedCopyModel}
+          </span>
+        </div>
+        <select
+          id={selectId}
+          aria-label={ariaLabelText}
+          value={selectedCopyModel}
+          onChange={e => onCopyModelChange?.(e.target.value as SupportedCopyModel)}
+          className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs shadow-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+        >
+          {activeModelOptions.map(option => (
+            <option key={option.id} value={option.id}>
+              {option.label} ({option.id})
+            </option>
+          ))}
+        </select>
+        {!compact && selectedModelMeta && (
+          <p className="text-muted-foreground text-[11px]">
+            {selectedModelMeta.description}
+          </p>
+        )}
+      </div>
+    )
+  }
 
   const handleCopyText = (fieldName: string, text: string) => {
     navigator.clipboard.writeText(text)
@@ -85,7 +362,13 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           <div className="mx-auto mb-3 flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
             <IconLoader2 className="size-7 animate-spin" />
           </div>
-          <CardTitle className="text-xl">Crafting Advertising Copy with Gemini</CardTitle>
+          <CardTitle className="text-xl">
+            {activeProvider === "template"
+              ? "Building Template Advertising Copy (Non-AI)"
+              : activeProvider === "gemini"
+                ? "Crafting Advertising Copy with Gemini"
+                : "Crafting Advertising Copy with Cloudflare AI"}
+          </CardTitle>
           <CardDescription>
             Analyzing your product details, target audience, and platform tone to write high-converting copy and visual prompts...
           </CardDescription>
@@ -94,7 +377,9 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           <div className="bg-muted/40 rounded-lg border p-4 space-y-3">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <IconSparkles className="size-4 text-amber-500 shrink-0" />
-              <span>Applying {config.tone} tone for {config.platform} ({currentFormat.label})</span>
+              <span>
+                Applying {config.tone} tone for {config.platform} ({currentFormat.label}) with {selectedModelMeta ? selectedModelMeta.label : providerDisplayName}
+              </span>
             </div>
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <IconWand className="size-4 text-blue-500 shrink-0" />
@@ -107,7 +392,11 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           </div>
           <div className="text-center">
             <p className="text-xs text-muted-foreground italic">
-              This usually takes 2–5 seconds depending on connection speed.
+              {activeProvider === "gemini"
+                ? "This usually takes a few seconds, or up to 45 seconds under high Gemini demand."
+                : activeProvider === "template"
+                  ? "Building deterministic template draft from your Step 1 configuration."
+                  : "This usually takes a few seconds via Cloudflare Workers AI (up to 30 seconds)."}
             </p>
           </div>
         </CardContent>
@@ -132,23 +421,19 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             </Button>
           </div>
           <CardTitle className="mt-2 text-xl">
-            Generate AI Advertising Copy
+            {activeProvider === "template"
+              ? "Generate Template Advertising Copy (Non-AI)"
+              : "Generate AI Advertising Copy"}
           </CardTitle>
           <CardDescription>
-            AdCraft AI connects to Google Gemini to transform your Step 1 product configuration into multi-channel ad copy, headline variations, and Stability AI diffusion prompts.
+            {activeProvider === "template"
+              ? "Create deterministic advertising copy directly from your Step 1 product configuration without external AI calls."
+              : `AdCraft AI connects to ${providerDisplayName} to transform your Step 1 product configuration into multi-channel ad copy, headline variations, and visual diffusion prompts.`}
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-5">
           {/* Error Banner if Previous Generation Failed */}
-          {copyGenerationError && (
-            <div className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3.5 text-xs text-destructive">
-              <IconAlertCircle className="size-4 shrink-0 mt-0.5" />
-              <div className="flex-1">
-                <p className="font-semibold">Copy Generation Error</p>
-                <p className="mt-0.5 text-muted-foreground">{copyGenerationError}</p>
-              </div>
-            </div>
-          )}
+          {renderCopyErrorBanner("Copy Generation Error")}
 
           {/* Configuration Summary Card */}
           <div className="bg-muted/30 rounded-lg border p-4">
@@ -210,10 +495,20 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             <div className="mb-3 flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary">
               <IconSparkles className="size-6 text-amber-500" />
             </div>
-            <h3 className="text-base font-semibold">Ready to Generate Advertising Copy</h3>
+            <h3 className="text-base font-semibold">
+              {activeProvider === "template"
+                ? "Ready to Build Template Copy Draft (Non-AI)"
+                : "Ready to Generate Advertising Copy"}
+            </h3>
             <p className="text-muted-foreground mt-1 max-w-md text-xs">
-              Gemini will generate an engaging headline, body copy, description, call to action, and background generation prompt optimized for {config.platform}.
+              {activeProvider === "template"
+                ? `Studio will deterministically format an editable draft tailored for ${config.platform} using your verified Step 1 details.`
+                : `${providerDisplayName} will generate an engaging headline, body copy, description, call to action, and background generation prompt optimized for ${config.platform}.`}
             </p>
+            <div className="mt-4 w-full space-y-4">
+              {renderProviderSelector("copyProviderReady")}
+              {renderModelSelector("copyModelSelect")}
+            </div>
             <div className="mt-5 flex items-center gap-3">
               <Button variant="outline" size="sm" onClick={onPrevStep}>
                 <IconArrowLeft className="mr-1.5 size-3.5" />
@@ -221,11 +516,15 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               </Button>
               <Button
                 size="sm"
-                onClick={onGenerateCopy}
+                onClick={() => onGenerateCopy()}
                 className="gap-2 bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
               >
                 <IconSparkles className="size-4 text-amber-400" />
-                Generate Ad Copy with Gemini
+                {activeProvider === "template"
+                  ? "Generate Template Draft (Non-AI)"
+                  : activeProvider === "gemini"
+                    ? "Generate Ad Copy with Gemini"
+                    : "Generate Ad Copy with Cloudflare AI"}
               </Button>
             </div>
           </div>
@@ -239,7 +538,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   // ---------------------------------------------------------------------------
   return (
     <div className="space-y-6">
-      {/* Stale Warning Banner if Step 1 Config Changed */}
+          {/* Stale Warning Banner if Step 1 Config Changed */}
       {isCopyStale && (
         <div className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-600 dark:text-amber-400">
           <div className="flex items-center gap-2">
@@ -251,7 +550,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           <Button
             size="sm"
             variant="outline"
-            onClick={onGenerateCopy}
+            onClick={() => onGenerateCopy()}
             className="h-7 text-xs border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
           >
             <IconRefresh className="mr-1.5 size-3" />
@@ -260,45 +559,71 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
         </div>
       )}
 
-      {/* Error Banner if Step 2 Validation / Action Failed */}
-      {copyGenerationError && (
-        <div className="flex items-start gap-3 rounded-lg border border-destructive/40 bg-destructive/10 p-3.5 text-xs text-destructive">
-          <IconAlertCircle className="size-4 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <p className="font-semibold">Notice</p>
-            <p className="mt-0.5 text-muted-foreground">{copyGenerationError}</p>
+      {/* Non-AI Template Attribution Banner */}
+      {generatedCopyMeta?.source === "template" && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-700 dark:text-amber-300"
+        >
+          <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
+          <div>
+            <p className="font-semibold">
+              Template-Generated Draft (Non-AI)
+            </p>
+            <p className="text-muted-foreground mt-0.5">
+              This copy was assembled deterministically from your Step 1 campaign inputs without calling Cloudflare AI or Google Gemini. You can edit any field below or regenerate with an AI provider.
+            </p>
           </div>
         </div>
       )}
 
+      {/* Error Banner if Step 2 Validation / Action Failed */}
+      {renderCopyErrorBanner("Notice")}
+
       {/* Main Copy Review & Editing Card */}
       <Card className="border-border shadow-xs">
-        <CardHeader className="pb-4">
-          <div className="flex items-center justify-between">
+        <CardHeader className="pb-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Badge variant="outline" className="text-xs">
                 Step 2 of 4
               </Badge>
-              <Badge variant="secondary" className="gap-1 text-xs font-normal">
-                <IconCheck className="size-3 text-green-500" />
-                Generated with Gemini
-              </Badge>
+              {generatedCopyMeta?.source === "template" ? (
+                <Badge
+                  variant="outline"
+                  className="gap-1 border-amber-500/40 bg-amber-500/10 text-xs font-medium text-amber-700 dark:text-amber-300"
+                >
+                  <IconInfoCircle className="size-3" />
+                  Template Draft (Non-AI)
+                </Badge>
+              ) : (
+                <Badge variant="secondary" className="gap-1 text-xs font-normal">
+                  <IconCheck className="size-3 text-green-500" />
+                  {generatedCopyMeta?.provider === "gemini"
+                    ? "Generated with Gemini"
+                    : "Generated with Cloudflare AI"}
+                </Badge>
+              )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {renderModelSelector("copyModelSelectCompact", true)}
               <Button
                 variant="outline"
                 size="sm"
-                onClick={onGenerateCopy}
-                className="h-8 text-xs gap-1.5"
+                onClick={() => onGenerateCopy()}
+                className="h-9 text-xs gap-1.5"
               >
                 <IconRefresh className="size-3.5" />
                 Regenerate Copy
               </Button>
             </div>
           </div>
+          {renderProviderSelector("copyProviderReview")}
           <CardTitle className="mt-2 text-xl">Review & Refine Advertising Copy</CardTitle>
           <CardDescription>
-            Fine-tune the AI-generated copy and visual direction. All fields update the creative preview frame in real time.
+            {generatedCopyMeta?.source === "template"
+              ? "Refine the template draft and visual direction before generating your background in Step 3."
+              : "Fine-tune the AI-generated copy and visual direction. All fields update the creative preview frame in real time."}
           </CardDescription>
         </CardHeader>
 

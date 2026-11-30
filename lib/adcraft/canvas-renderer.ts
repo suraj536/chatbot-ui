@@ -1,11 +1,41 @@
 import {
+  AD_FORMATS,
   AdCompositionError,
   AdCompositionInput,
   AdCompositionInputSchema,
   AdCompositionOutput,
-  AdComputedLayout
+  AdComputedLayout,
+  TextRegionLayout
 } from "@/types/adcraft"
 import { calculateAdLayout } from "./ad-layout-engine"
+
+function parseRgbChannels(hex?: string): { r: number; g: number; b: number } {
+  if (!hex) return { r: 0, g: 0, b: 0 }
+  const clean = hex.replace("#", "").trim()
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map(ch => ch + ch)
+          .join("")
+      : clean
+  if (full.length !== 6) return { r: 0, g: 0, b: 0 }
+  const r = parseInt(full.slice(0, 2), 16)
+  const g = parseInt(full.slice(2, 4), 16)
+  const b = parseInt(full.slice(4, 6), 16)
+  if ([r, g, b].some(Number.isNaN)) return { r: 0, g: 0, b: 0 }
+  return { r, g, b }
+}
+
+function getAlignedTextX(region: TextRegionLayout): number {
+  if (region.align === "center") {
+    return region.x + region.width / 2
+  }
+  if (region.align === "right") {
+    return region.x + region.width
+  }
+  return region.x
+}
 
 /**
  * Loads an image from a data URL or blob URL.
@@ -218,23 +248,42 @@ export async function renderAdCompositionToCanvas(
     throw new AdCompositionError("AdCanvasRenderer requires a browser DOM environment with HTMLCanvasElement support.")
   }
 
+  const formatFallback = AD_FORMATS[validated.format]
+  const useSolidBg = Boolean(
+    validated.styling?.useSolidBackground && validated.styling?.backgroundColor
+  )
+  const includeProduct = Boolean(
+    validated.productImage && validated.styling?.showProduct !== false
+  )
+  const includeLogo = Boolean(
+    validated.logoImage && validated.styling?.showLogo !== false
+  )
+
   // 3. Load Image Assets in Parallel
   const [bgImg, productImg, logoImg] = await Promise.all([
-    loadImage(validated.backgroundImage),
-    loadImage(validated.productImage),
-    validated.logoImage ? loadImage(validated.logoImage) : Promise.resolve(undefined)
+    useSolidBg ? Promise.resolve(undefined) : loadImage(validated.backgroundImage),
+    includeProduct && validated.productImage
+      ? loadImage(validated.productImage)
+      : Promise.resolve(undefined),
+    includeLogo && validated.logoImage
+      ? loadImage(validated.logoImage)
+      : Promise.resolve(undefined)
   ])
 
   // 4. Calculate Deterministic Layout Geometry
   const layout = calculateAdLayout(validated, {
     background: {
-      width: bgImg.naturalWidth || bgImg.width || 1200,
-      height: bgImg.naturalHeight || bgImg.height || 1200
+      width: bgImg ? bgImg.naturalWidth || bgImg.width || formatFallback.width : formatFallback.width,
+      height: bgImg ? bgImg.naturalHeight || bgImg.height || formatFallback.height : formatFallback.height
     },
-    product: {
-      width: productImg.naturalWidth || productImg.width || 800,
-      height: productImg.naturalHeight || productImg.height || 800
-    },
+    ...(productImg
+      ? {
+          product: {
+            width: productImg.naturalWidth || productImg.width || 800,
+            height: productImg.naturalHeight || productImg.height || 800
+          }
+        }
+      : {}),
     logo: logoImg
       ? {
           width: logoImg.naturalWidth || logoImg.width || 200,
@@ -256,46 +305,73 @@ export async function renderAdCompositionToCanvas(
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = "high"
 
-  // 6. Layer 1: Background Image
+  // 6. Layer 1: Background Fill & Image
   const bg = layout.elements.background
-  ctx.drawImage(bgImg, bg.destX, bg.destY, bg.destWidth, bg.destHeight)
+  if (bg.fillColor) {
+    ctx.save()
+    ctx.fillStyle = bg.fillColor
+    ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.restore()
+  }
+  if (bgImg && !bg.useSolidBackground) {
+    ctx.drawImage(bgImg, bg.destX, bg.destY, bg.destWidth, bg.destHeight)
+  }
 
   // 7. Layer 2: Readability Scrim (Gradient)
   if (layout.elements.scrim) {
     const scrim = layout.elements.scrim
-    ctx.save()
-    let gradient: CanvasGradient
+    const { r, g, b } = parseRgbChannels(scrim.color)
+    const peakOverride = scrim.opacity
 
-    if (scrim.direction === "bottom-to-top") {
-      gradient = ctx.createLinearGradient(0, scrim.y + scrim.height, 0, scrim.y)
-      gradient.addColorStop(0, "rgba(0, 0, 0, 0.78)")
-      gradient.addColorStop(0.55, "rgba(0, 0, 0, 0.45)")
-      gradient.addColorStop(1, "rgba(0, 0, 0, 0)")
-    } else if (scrim.direction === "left-to-right") {
-      gradient = ctx.createLinearGradient(scrim.x, 0, scrim.x + scrim.width, 0)
-      gradient.addColorStop(0, "rgba(0, 0, 0, 0.85)")
-      gradient.addColorStop(0.6, "rgba(0, 0, 0, 0.55)")
-      gradient.addColorStop(1, "rgba(0, 0, 0, 0)")
-    } else {
-      gradient = ctx.createLinearGradient(0, scrim.y, 0, scrim.y + scrim.height)
-      gradient.addColorStop(0, "rgba(0, 0, 0, 0.65)")
-      gradient.addColorStop(1, "rgba(0, 0, 0, 0)")
+    if (peakOverride === undefined || peakOverride > 0) {
+      ctx.save()
+      let gradient: CanvasGradient
+
+      if (scrim.direction === "bottom-to-top") {
+        const startAlpha = peakOverride !== undefined ? peakOverride : 0.78
+        const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.58).toFixed(3)) : 0.45
+        gradient = ctx.createLinearGradient(0, scrim.y + scrim.height, 0, scrim.y)
+        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
+        gradient.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
+        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+      } else if (scrim.direction === "left-to-right") {
+        const startAlpha = peakOverride !== undefined ? peakOverride : 0.85
+        const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.65).toFixed(3)) : 0.55
+        gradient = ctx.createLinearGradient(scrim.x, 0, scrim.x + scrim.width, 0)
+        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
+        gradient.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
+        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+      } else if (scrim.direction === "right-to-left") {
+        const startAlpha = peakOverride !== undefined ? peakOverride : 0.85
+        const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.65).toFixed(3)) : 0.55
+        gradient = ctx.createLinearGradient(scrim.x + scrim.width, 0, scrim.x, 0)
+        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
+        gradient.addColorStop(0.6, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
+        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+      } else {
+        const startAlpha = peakOverride !== undefined ? peakOverride : 0.65
+        gradient = ctx.createLinearGradient(0, scrim.y, 0, scrim.y + scrim.height)
+        gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
+        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+      }
+
+      ctx.fillStyle = gradient
+      ctx.fillRect(scrim.x, scrim.y, scrim.width, scrim.height)
+      ctx.restore()
     }
-
-    ctx.fillStyle = gradient
-    ctx.fillRect(scrim.x, scrim.y, scrim.width, scrim.height)
-    ctx.restore()
   }
 
   // 8. Layer 3: Product Image (with soft ambient shadow for depth)
   const prod = layout.elements.product
-  ctx.save()
-  ctx.shadowColor = "rgba(0, 0, 0, 0.35)"
-  ctx.shadowBlur = 28
-  ctx.shadowOffsetX = 0
-  ctx.shadowOffsetY = 14
-  ctx.drawImage(productImg, prod.x, prod.y, prod.width, prod.height)
-  ctx.restore()
+  if (productImg && prod.visible !== false) {
+    ctx.save()
+    ctx.shadowColor = "rgba(0, 0, 0, 0.35)"
+    ctx.shadowBlur = 28
+    ctx.shadowOffsetX = 0
+    ctx.shadowOffsetY = 14
+    ctx.drawImage(productImg, prod.x, prod.y, prod.width, prod.height)
+    ctx.restore()
+  }
 
   // 9. Layer 4: Brand Logo (if provided)
   if (logoImg && layout.elements.logo) {
@@ -334,9 +410,9 @@ export async function renderAdCompositionToCanvas(
   )
 
   ctx.font = hlFontTemplate(hlFit.fontSize)
+  const hlLineX = getAlignedTextX(hl)
   hlFit.lines.forEach((line, idx) => {
-    const lineX = hl.align === "center" ? hl.x + hl.width / 2 : hl.x
-    ctx.fillText(line, lineX, hl.y + idx * hlFit.lineHeightPx)
+    ctx.fillText(line, hlLineX, hl.y + idx * hlFit.lineHeightPx)
   })
   ctx.restore()
 
@@ -369,9 +445,9 @@ export async function renderAdCompositionToCanvas(
   )
 
   ctx.font = ptFontTemplate(ptFit.fontSize)
+  const ptLineX = getAlignedTextX(pt)
   ptFit.lines.forEach((line, idx) => {
-    const lineX = pt.align === "center" ? pt.x + pt.width / 2 : pt.x
-    ctx.fillText(line, lineX, pt.y + idx * ptFit.lineHeightPx)
+    ctx.fillText(line, ptLineX, pt.y + idx * ptFit.lineHeightPx)
   })
   ctx.restore()
 
@@ -405,9 +481,9 @@ export async function renderAdCompositionToCanvas(
     )
 
     ctx.font = descFontTemplate(descFit.fontSize)
+    const descLineX = getAlignedTextX(desc)
     descFit.lines.forEach((line, idx) => {
-      const lineX = desc.align === "center" ? desc.x + desc.width / 2 : desc.x
-      ctx.fillText(line, lineX, desc.y + idx * descFit.lineHeightPx)
+      ctx.fillText(line, descLineX, desc.y + idx * descFit.lineHeightPx)
     })
     ctx.restore()
   }

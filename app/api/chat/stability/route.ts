@@ -32,7 +32,13 @@ export async function POST(request: Request) {
     )
 
     const data = await response.json()
-    console.log("Stability RAW:", JSON.stringify(data))
+    console.log("Stability response metadata:", {
+      status: response.status,
+      hasImage: Boolean(data?.image),
+      finishReason: data?.finish_reason || "unknown",
+      seed: data?.seed,
+      hasErrors: Boolean(data?.errors)
+    })
 
     if (data.errors || !data.image) {
       throw new Error(

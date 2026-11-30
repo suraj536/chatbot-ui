@@ -2,12 +2,19 @@ import {
   AdVisualGenerationError,
   generateAdvertisingVisual
 } from "@/lib/server/adcraft/generate-ad-visual"
+import {
+  generateCloudflareVisual,
+  mapAdFormatToCloudflareDimensions
+} from "@/lib/server/adcraft/generate-cloudflare-visual"
 import { Database, Tables } from "@/supabase/types"
 import {
   AD_FORMAT_STABILITY_MAP,
   AD_FORMATS,
   AdVisualGenerationRequestSchema,
-  AdVisualResponse
+  AdVisualResponse,
+  getDefaultModelForProvider,
+  getVisualProviderForModel,
+  VisualProvider
 } from "@/types/adcraft"
 import { VALID_ENV_KEYS } from "@/types/valid-keys"
 import { createServerClient } from "@supabase/ssr"
@@ -59,42 +66,7 @@ export async function POST(request: Request) {
     )
   }
 
-  // 2. Fetch User Profile & Resolve Stability AI API Key (Minimizing columns fetched)
-  const { data: rawProfile } = await supabase
-    .from("profiles")
-    .select("stability_api_key")
-    .eq("user_id", user.id)
-    .single()
-
-  const profile = rawProfile as { stability_api_key: string | null } | null
-
-  if (!profile) {
-    return NextResponse.json(
-      {
-        message: "User profile not found. Please complete initial setup.",
-        code: "PROFILE_NOT_FOUND"
-      },
-      { status: 404 }
-    )
-  }
-
-  const stabilityApiKey =
-    profile.stability_api_key ||
-    process.env[VALID_ENV_KEYS.STABILITY_API_KEY] ||
-    process.env.STABILITY_API_KEY ||
-    ""
-
-  if (!stabilityApiKey || stabilityApiKey.trim() === "") {
-    return NextResponse.json(
-      {
-        message: "Stability AI API Key not found. Please set your key in Profile Settings.",
-        code: "MISSING_API_KEY"
-      },
-      { status: 400 }
-    )
-  }
-
-  // 3. Validate Visual Generation Request Parameters with Zod
+  // 2. Validate Visual Generation Request Parameters with Zod
   const validationResult = AdVisualGenerationRequestSchema.safeParse(jsonBody)
 
   if (!validationResult.success) {
@@ -113,6 +85,71 @@ export async function POST(request: Request) {
   }
 
   const validatedRequest = validationResult.data
+  const provider: VisualProvider =
+    validatedRequest.provider ?? getVisualProviderForModel(validatedRequest.model)
+  const modelId = validatedRequest.model || getDefaultModelForProvider(provider)
+
+  // 3. Resolve Credentials Conditionally Based on Selected Provider
+  let stabilityApiKey = ""
+  let cloudflareAccountId = ""
+  let cloudflareApiToken = ""
+
+  if (provider === "cloudflare") {
+    cloudflareAccountId =
+      process.env[VALID_ENV_KEYS.CLOUDFLARE_ACCOUNT_ID] ||
+      process.env.CLOUDFLARE_ACCOUNT_ID ||
+      ""
+    cloudflareApiToken =
+      process.env[VALID_ENV_KEYS.CLOUDFLARE_API_TOKEN] ||
+      process.env.CLOUDFLARE_API_TOKEN ||
+      ""
+
+    if (!cloudflareAccountId.trim() || !cloudflareApiToken.trim()) {
+      return NextResponse.json(
+        {
+          message:
+            "Cloudflare Workers AI credentials are not configured on the server. Please contact your administrator or switch to Stability AI.",
+          code: "MISSING_API_KEY"
+        },
+        { status: 400 }
+      )
+    }
+  } else {
+    // Preserve exact Stability AI profile key lookup & env fallback
+    const { data: rawProfile } = await supabase
+      .from("profiles")
+      .select("stability_api_key")
+      .eq("user_id", user.id)
+      .single()
+
+    const profile = rawProfile as { stability_api_key: string | null } | null
+
+    if (!profile) {
+      return NextResponse.json(
+        {
+          message: "User profile not found. Please complete initial setup.",
+          code: "PROFILE_NOT_FOUND"
+        },
+        { status: 404 }
+      )
+    }
+
+    stabilityApiKey =
+      profile.stability_api_key ||
+      process.env[VALID_ENV_KEYS.STABILITY_API_KEY] ||
+      process.env.STABILITY_API_KEY ||
+      ""
+
+    if (!stabilityApiKey || stabilityApiKey.trim() === "") {
+      return NextResponse.json(
+        {
+          message: "Stability AI API Key not found. Please set your key in Profile Settings.",
+          code: "MISSING_API_KEY"
+        },
+        { status: 400 }
+      )
+    }
+  }
 
   // 4. Verify Workspace Authorization (if workspaceId is provided)
   if (validatedRequest.workspaceId) {
@@ -135,18 +172,33 @@ export async function POST(request: Request) {
     }
   }
 
-  // 5. Generate Advertising Background Visual via Stability AI
-  const modelId = validatedRequest.model || "stability-image-ultra"
-
+  // 5. Generate Advertising Background Visual via Selected Provider Adapter
   try {
-    const generatedVisual = await generateAdvertisingVisual({
-      request: validatedRequest,
-      apiKey: stabilityApiKey,
-      modelId
-    })
+    const formatKey = validatedRequest.format || "square"
+    const formatConfig = AD_FORMATS[formatKey]
+    const stabilityAspectRatio = AD_FORMAT_STABILITY_MAP[formatKey]
 
-    const formatConfig = AD_FORMATS[validatedRequest.format || "square"]
-    const stabilityAspectRatio = AD_FORMAT_STABILITY_MAP[validatedRequest.format || "square"]
+    let generatedVisual
+    let generatedWidth: number | undefined
+    let generatedHeight: number | undefined
+
+    if (provider === "cloudflare") {
+      const cfDims = mapAdFormatToCloudflareDimensions(formatKey)
+      generatedWidth = cfDims.width
+      generatedHeight = cfDims.height
+      generatedVisual = await generateCloudflareVisual({
+        request: validatedRequest,
+        accountId: cloudflareAccountId,
+        apiToken: cloudflareApiToken,
+        modelId
+      })
+    } else {
+      generatedVisual = await generateAdvertisingVisual({
+        request: validatedRequest,
+        apiKey: stabilityApiKey,
+        modelId
+      })
+    }
 
     const responsePayload: AdVisualResponse = {
       success: true,
@@ -158,9 +210,13 @@ export async function POST(request: Request) {
           width: formatConfig.width,
           height: formatConfig.height,
           aspectRatio: formatConfig.aspectRatio,
-          stabilityAspectRatio
+          stabilityAspectRatio,
+          ...(generatedWidth && generatedHeight
+            ? { generatedWidth, generatedHeight }
+            : {})
         },
         metadata: {
+          provider,
           model: modelId,
           generatedAt: new Date().toISOString(),
           promptLength: validatedRequest.backgroundPrompt.length

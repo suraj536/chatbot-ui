@@ -2,9 +2,15 @@
 
 import React, { FC, useEffect, useRef, useState } from "react"
 import {
+  AD_FORMAT_CLOUDFLARE_FLUX_MAP,
   AD_FORMATS,
   AD_FORMAT_STABILITY_MAP,
-  SupportedStabilityModel
+  SUPPORTED_CLOUDFLARE_MODELS,
+  SupportedVisualModel,
+  VISUAL_MODEL_CAPABILITIES,
+  VisualProvider,
+  getDefaultModelForProvider,
+  getVisualProviderForModel
 } from "@/types/adcraft"
 import {
   AdStudioConfig,
@@ -33,6 +39,7 @@ import {
   IconChevronDown,
   IconChevronUp,
   IconCopy,
+  IconInfoCircle,
   IconLoader2,
   IconPhoto,
   IconRefresh,
@@ -41,22 +48,30 @@ import {
 } from "@tabler/icons-react"
 import { cn } from "@/lib/utils"
 
-const STABILITY_MODEL_OPTIONS: Array<{
-  id: SupportedStabilityModel
+const VISUAL_PROVIDER_OPTIONS: Array<{
+  id: VisualProvider
   name: string
   description: string
 }> = [
   {
-    id: "stability-image-ultra",
-    name: "Stability Image Ultra",
-    description: "Highest commercial detail, lighting realism & coherence"
+    id: "stability",
+    name: "Stability AI",
+    description: "High-detail diffusion with negative prompt & seed controls"
   },
   {
-    id: "stability-image-core",
-    name: "Stability Image Core",
-    description: "Faster turnaround & lower credit usage"
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    description: "Serverless FLUX.2 Klein 9B commercial backdrop rendering"
   }
 ]
+
+const STABILITY_MODEL_OPTIONS = (
+  ["stability-image-ultra", "stability-image-core"] as const
+).map(id => VISUAL_MODEL_CAPABILITIES[id])
+
+const CLOUDFLARE_MODEL_OPTIONS = SUPPORTED_CLOUDFLARE_MODELS.map(
+  id => VISUAL_MODEL_CAPABILITIES[id]
+)
 
 function getAspectClass(format: AdStudioConfig["format"]): string {
   switch (format) {
@@ -72,22 +87,20 @@ function getAspectClass(format: AdStudioConfig["format"]): string {
   }
 }
 
-function getModelDisplayName(model: SupportedStabilityModel): string {
-  switch (model) {
-    case "stability-image-core":
-      return "Stability Core"
-    case "stability-image-ultra":
-    case "stability-video":
-    default:
-      return "Stability Ultra"
-  }
+function getProviderDisplayName(provider: VisualProvider): string {
+  return provider === "cloudflare" ? "Cloudflare Workers AI" : "Stability AI"
+}
+
+function getModelDisplayName(model: SupportedVisualModel): string {
+  return VISUAL_MODEL_CAPABILITIES[model]?.shortName || "Stability Ultra"
 }
 
 export interface AdStudioVisualStepProps {
   workspaceId: string
   config: AdStudioConfig
   backgroundPrompt: string
-  visualModel: SupportedStabilityModel
+  visualProvider?: VisualProvider
+  visualModel: SupportedVisualModel
   negativePrompt: string
   visualSeed: string
   generatedBackgrounds: GeneratedBackgroundItem[]
@@ -100,7 +113,8 @@ export interface AdStudioVisualStepProps {
   isVisualStale: boolean
   staleVisualAcknowledged: boolean
   onBackgroundPromptChange: (value: string) => void
-  onVisualModelChange: (model: SupportedStabilityModel) => void
+  onVisualProviderChange?: (provider: VisualProvider) => void
+  onVisualModelChange: (model: SupportedVisualModel) => void
   onNegativePromptChange: (value: string) => void
   onVisualSeedChange: (value: string) => void
   onGenerateVisual: () => Promise<boolean>
@@ -114,6 +128,7 @@ export interface AdStudioVisualStepProps {
 export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   config,
   backgroundPrompt,
+  visualProvider,
   visualModel,
   negativePrompt,
   visualSeed,
@@ -127,6 +142,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   isVisualStale,
   staleVisualAcknowledged,
   onBackgroundPromptChange,
+  onVisualProviderChange,
   onVisualModelChange,
   onNegativePromptChange,
   onVisualSeedChange,
@@ -153,8 +169,21 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
     }
   }, [])
 
+  const activeProvider: VisualProvider =
+    visualProvider ?? getVisualProviderForModel(visualModel)
+  const activeCapability =
+    VISUAL_MODEL_CAPABILITIES[visualModel] ??
+    VISUAL_MODEL_CAPABILITIES[getDefaultModelForProvider(activeProvider)]
+  const providerDisplayName = getProviderDisplayName(activeProvider)
   const currentFormat = AD_FORMATS[config.format]
   const stabilityAspectRatio = AD_FORMAT_STABILITY_MAP[config.format]
+  const cloudflareDimensions = AD_FORMAT_CLOUDFLARE_FLUX_MAP[config.format]
+  const visibleModels =
+    activeProvider === "cloudflare"
+      ? CLOUDFLARE_MODEL_OPTIONS
+      : STABILITY_MODEL_OPTIONS
+  const supportsAdvancedControls =
+    activeCapability.supportsNegativePrompt || activeCapability.supportsSeed
 
   const handleCopyPrompt = async () => {
     if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) {
@@ -181,7 +210,8 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   const promptError = visualFieldErrors.backgroundPrompt
   const negPromptError = visualFieldErrors.negativePrompt
   const seedError = visualFieldErrors.visualSeed
-  const hasAdvancedErrors = Boolean(negPromptError || seedError)
+  const hasAdvancedErrors =
+    supportsAdvancedControls && Boolean(negPromptError || seedError)
   const isAdvancedExpanded = showAdvanced || hasAdvancedErrors
 
   return (
@@ -197,7 +227,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               {selectedBackground && (
                 <Badge variant="secondary" className="gap-1 text-xs font-normal">
                   <IconCheck className="size-3 text-green-500" />
-                  Generated with Stability AI
+                  Generated with{" "}
+                  {getProviderDisplayName(
+                    selectedBackground.providerUsed ??
+                      getVisualProviderForModel(selectedBackground.modelUsed)
+                  )}
                 </Badge>
               )}
             </div>
@@ -216,7 +250,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
             Background Visual Generation
           </CardTitle>
           <CardDescription>
-            Refine your visual diffusion prompt and generate a commercial background tailored to your selected format using Stability AI.
+            Refine your visual diffusion prompt and generate a commercial background tailored to your selected format using {providerDisplayName}.
           </CardDescription>
         </CardHeader>
 
@@ -241,11 +275,14 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
             </div>
             <div>
               <span className="text-muted-foreground block text-[11px]">
-                Stability AI Aspect Ratio
+                {activeProvider === "cloudflare"
+                  ? "Cloudflare Target Dimensions"
+                  : "Stability AI Aspect Ratio"}
               </span>
               <span className="text-foreground font-medium">
-                {stabilityAspectRatio}
-                {config.format === "landscape" ? " (fitted to 1.91:1)" : ""}
+                {activeProvider === "cloudflare"
+                  ? `${cloudflareDimensions.width} × ${cloudflareDimensions.height} px (${cloudflareDimensions.aspectRatio})`
+                  : `${stabilityAspectRatio}${config.format === "landscape" ? " (fitted to 1.91:1)" : ""}`}
               </span>
             </div>
           </div>
@@ -416,17 +453,17 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
             )}
           </div>
 
-          {/* Model Selection */}
+          {/* Provider Selection */}
           <fieldset className="space-y-2">
             <legend className="text-foreground text-xs font-semibold">
-              Stability AI Model
+              Image Generation Provider
             </legend>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              {STABILITY_MODEL_OPTIONS.map(option => {
-                const isSelected = visualModel === option.id
+              {VISUAL_PROVIDER_OPTIONS.map(providerOpt => {
+                const isSelected = activeProvider === providerOpt.id
                 return (
                   <label
-                    key={option.id}
+                    key={providerOpt.id}
                     className={cn(
                       "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border-2 p-3 text-left transition-all focus-within:ring-2 focus-within:ring-offset-2",
                       isGeneratingVisual && "cursor-not-allowed opacity-50",
@@ -437,16 +474,16 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   >
                     <input
                       type="radio"
-                      name="stabilityModel"
-                      value={option.id}
+                      name="visualProvider"
+                      value={providerOpt.id}
                       checked={isSelected}
                       disabled={isGeneratingVisual}
-                      onChange={() => onVisualModelChange(option.id)}
+                      onChange={() => onVisualProviderChange?.(providerOpt.id)}
                       className="sr-only"
                     />
                     <div className="flex w-full items-center justify-between gap-2">
                       <span className="text-foreground text-xs font-semibold">
-                        {option.name}
+                        {providerOpt.name}
                       </span>
                       {isSelected && (
                         <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
@@ -454,6 +491,64 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                         </Badge>
                       )}
                     </div>
+                    <span className="text-muted-foreground mt-1 text-[11px]">
+                      {providerOpt.description}
+                    </span>
+                  </label>
+                )
+              })}
+            </div>
+          </fieldset>
+
+          {/* Provider-Aware Model Selection */}
+          <fieldset className="space-y-2">
+            <legend className="text-foreground text-xs font-semibold">
+              {activeProvider === "cloudflare"
+                ? "Cloudflare Workers AI Model"
+                : "Stability AI Model"}
+            </legend>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {visibleModels.map(option => {
+                const isSelected = visualModel === option.modelId
+                return (
+                  <label
+                    key={option.modelId}
+                    className={cn(
+                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border-2 p-3 text-left transition-all focus-within:ring-2 focus-within:ring-offset-2",
+                      isGeneratingVisual && "cursor-not-allowed opacity-50",
+                      isSelected
+                        ? "border-primary bg-primary/5 shadow-xs"
+                        : "border-border bg-card hover:border-primary/40"
+                    )}
+                  >
+                    <input
+                      type="radio"
+                      name={
+                        activeProvider === "cloudflare"
+                          ? "cloudflareModel"
+                          : "stabilityModel"
+                      }
+                      value={option.modelId}
+                      checked={isSelected}
+                      disabled={isGeneratingVisual}
+                      onChange={() => onVisualModelChange(option.modelId)}
+                      className="sr-only"
+                    />
+                    <div className="flex w-full items-center justify-between gap-2">
+                      <span className="text-foreground text-xs font-semibold">
+                        {option.displayName}
+                      </span>
+                      {isSelected && (
+                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                          Selected
+                        </Badge>
+                      )}
+                    </div>
+                    {activeProvider === "cloudflare" && (
+                      <code className="text-muted-foreground mt-0.5 text-[10px]">
+                        {option.modelId}
+                      </code>
+                    )}
                     <span className="text-muted-foreground mt-1 text-[11px]">
                       {option.description}
                     </span>
@@ -463,122 +558,137 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
             </div>
           </fieldset>
 
-          {/* Optional Advanced Visual Controls */}
-          <div className="bg-muted/20 rounded-lg border">
-            <button
-              type="button"
-              aria-expanded={isAdvancedExpanded}
-              aria-controls="visual-advanced-options"
-              onClick={() => {
-                if (!hasAdvancedErrors) {
-                  setShowAdvanced(prev => !prev)
-                }
-              }}
-              className="text-foreground hover:bg-muted/30 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium"
-            >
-              <span>Advanced Generation Options (Negative Prompt & Seed)</span>
-              {isAdvancedExpanded ? (
-                <IconChevronUp className="text-muted-foreground size-4" />
-              ) : (
-                <IconChevronDown className="text-muted-foreground size-4" />
-              )}
-            </button>
-
-            {isAdvancedExpanded && (
-              <div
-                id="visual-advanced-options"
-                className="grid grid-cols-1 gap-4 border-t p-4 sm:grid-cols-2"
+          {/* Capability-Aware Advanced Controls or Limitations Notice */}
+          {supportsAdvancedControls ? (
+            <div className="bg-muted/20 rounded-lg border">
+              <button
+                type="button"
+                aria-expanded={isAdvancedExpanded}
+                aria-controls="visual-advanced-options"
+                onClick={() => {
+                  if (!hasAdvancedErrors) {
+                    setShowAdvanced(prev => !prev)
+                  }
+                }}
+                className="text-foreground hover:bg-muted/30 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium"
               >
-                <div className="space-y-1.5 sm:col-span-2">
-                  <div className="flex items-center justify-between">
+                <span>Advanced Generation Options (Negative Prompt & Seed)</span>
+                {isAdvancedExpanded ? (
+                  <IconChevronUp className="text-muted-foreground size-4" />
+                ) : (
+                  <IconChevronDown className="text-muted-foreground size-4" />
+                )}
+              </button>
+
+              {isAdvancedExpanded && (
+                <div
+                  id="visual-advanced-options"
+                  className="grid grid-cols-1 gap-4 border-t p-4 sm:grid-cols-2"
+                >
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <div className="flex items-center justify-between">
+                      <Label
+                        htmlFor="visual-negative-prompt"
+                        className="text-xs font-medium"
+                      >
+                        Additional Exclusions (Optional)
+                      </Label>
+                      <span className="text-muted-foreground text-[10px]">
+                        {negativePrompt.length}/500
+                      </span>
+                    </div>
+                    <Input
+                      id="visual-negative-prompt"
+                      name="negativePrompt"
+                      value={negativePrompt}
+                      onChange={e => onNegativePromptChange(e.target.value)}
+                      placeholder="e.g., cluttered objects, neon colors, people, dark shadows"
+                      maxLength={500}
+                      disabled={isGeneratingVisual}
+                      aria-invalid={Boolean(negPromptError)}
+                      aria-describedby={
+                        negPromptError
+                          ? "visual-negative-prompt-error"
+                          : "visual-negative-prompt-help"
+                      }
+                    />
+                    <p
+                      id="visual-negative-prompt-help"
+                      className="text-muted-foreground text-[11px]"
+                    >
+                      Appended to default typography, watermark, and logo suppression rules.
+                    </p>
+                    {negPromptError && (
+                      <p
+                        id="visual-negative-prompt-error"
+                        role="alert"
+                        className="text-destructive text-xs"
+                      >
+                        {negPromptError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
                     <Label
-                      htmlFor="visual-negative-prompt"
+                      htmlFor="visual-seed-input"
                       className="text-xs font-medium"
                     >
-                      Additional Exclusions (Optional)
+                      Generation Seed (Optional)
                     </Label>
-                    <span className="text-muted-foreground text-[10px]">
-                      {negativePrompt.length}/500
-                    </span>
+                    <Input
+                      id="visual-seed-input"
+                      name="visualSeed"
+                      type="text"
+                      inputMode="numeric"
+                      value={visualSeed}
+                      onChange={e => onVisualSeedChange(e.target.value)}
+                      placeholder="Random if left blank (0 – 4294967295)"
+                      disabled={isGeneratingVisual}
+                      aria-invalid={Boolean(seedError)}
+                      aria-describedby={
+                        seedError ? "visual-seed-error" : "visual-seed-help"
+                      }
+                    />
+                    <p
+                      id="visual-seed-help"
+                      className="text-muted-foreground text-[11px]"
+                    >
+                      Reuse a seed to iterate consistently on prompt variations.
+                    </p>
+                    {seedError && (
+                      <p
+                        id="visual-seed-error"
+                        role="alert"
+                        className="text-destructive text-xs"
+                      >
+                        {seedError}
+                      </p>
+                    )}
                   </div>
-                  <Input
-                    id="visual-negative-prompt"
-                    name="negativePrompt"
-                    value={negativePrompt}
-                    onChange={e => onNegativePromptChange(e.target.value)}
-                    placeholder="e.g., cluttered objects, neon colors, people, dark shadows"
-                    maxLength={500}
-                    disabled={isGeneratingVisual}
-                    aria-invalid={Boolean(negPromptError)}
-                    aria-describedby={
-                      negPromptError
-                        ? "visual-negative-prompt-error"
-                        : "visual-negative-prompt-help"
-                    }
-                  />
-                  <p
-                    id="visual-negative-prompt-help"
-                    className="text-muted-foreground text-[11px]"
-                  >
-                    Appended to default typography, watermark, and logo suppression rules.
-                  </p>
-                  {negPromptError && (
-                    <p
-                      id="visual-negative-prompt-error"
-                      role="alert"
-                      className="text-destructive text-xs"
-                    >
-                      {negPromptError}
-                    </p>
-                  )}
                 </div>
-
-                <div className="space-y-1.5">
-                  <Label
-                    htmlFor="visual-seed-input"
-                    className="text-xs font-medium"
-                  >
-                    Generation Seed (Optional)
-                  </Label>
-                  <Input
-                    id="visual-seed-input"
-                    name="visualSeed"
-                    type="text"
-                    inputMode="numeric"
-                    value={visualSeed}
-                    onChange={e => onVisualSeedChange(e.target.value)}
-                    placeholder="Random if left blank (0 – 4294967295)"
-                    disabled={isGeneratingVisual}
-                    aria-invalid={Boolean(seedError)}
-                    aria-describedby={
-                      seedError ? "visual-seed-error" : "visual-seed-help"
-                    }
-                  />
-                  <p
-                    id="visual-seed-help"
-                    className="text-muted-foreground text-[11px]"
-                  >
-                    Reuse a seed to iterate consistently on prompt variations.
-                  </p>
-                  {seedError && (
-                    <p
-                      id="visual-seed-error"
-                      role="alert"
-                      className="text-destructive text-xs"
-                    >
-                      {seedError}
-                    </p>
-                  )}
-                </div>
+              )}
+            </div>
+          ) : (
+            <div className="bg-muted/20 flex items-start gap-2.5 rounded-lg border p-3.5 text-xs">
+              <IconInfoCircle className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+              <div className="space-y-1">
+                <p className="text-foreground font-medium">
+                  {activeCapability.displayName} Capabilities & Limitations
+                </p>
+                <p className="text-muted-foreground leading-relaxed">
+                  {activeCapability.limitationsNote ||
+                    "Negative prompts, manual seeds, and adjustable step counts are not supported for this model. Include any exclusion details directly in your background prompt above."}
+                </p>
               </div>
-            )}
-          </div>
+            </div>
+          )}
 
           {/* Preview / Loading / Trigger Area */}
           {isGeneratingVisual ? (
             <div
               role="progressbar"
-              aria-label="Generating background image with Stability AI"
+              aria-label={`Generating background image with ${providerDisplayName}`}
               className="border-primary/20 bg-muted/20 flex flex-col items-center justify-center rounded-lg border p-6 text-center"
             >
               <div
@@ -594,8 +704,9 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   Rendering Background with {getModelDisplayName(visualModel)}
                 </p>
                 <p className="text-muted-foreground mt-1 max-w-xs text-xs">
-                  Generating {currentFormat.label} composition backdrop at{" "}
-                  {stabilityAspectRatio} ratio. This usually takes 5–15 seconds.
+                  {activeProvider === "cloudflare"
+                    ? `Generating ${currentFormat.label} composition backdrop at ${cloudflareDimensions.width} × ${cloudflareDimensions.height} px. This usually takes a few seconds.`
+                    : `Generating ${currentFormat.label} composition backdrop at ${stabilityAspectRatio} ratio. This usually takes 5–15 seconds.`}
                 </p>
               </div>
               <Button
@@ -657,9 +768,16 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   <Badge variant="outline" className="font-normal uppercase">
                     {selectedBackground.visual.format}
                   </Badge>
-                  <Badge variant="outline" className="font-normal">
-                    Ratio: {selectedBackground.stabilityAspectRatio}
-                  </Badge>
+                  {selectedBackground.visual.width &&
+                  selectedBackground.visual.height ? (
+                    <Badge variant="outline" className="font-mono font-normal">
+                      {selectedBackground.visual.width} × {selectedBackground.visual.height}
+                    </Badge>
+                  ) : (
+                    <Badge variant="outline" className="font-normal">
+                      Ratio: {selectedBackground.stabilityAspectRatio}
+                    </Badge>
+                  )}
                   {typeof selectedBackground.visual.seed === "number" && (
                     <Badge variant="outline" className="font-mono font-normal">
                       Seed: {selectedBackground.visual.seed}
@@ -667,17 +785,18 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   )}
                 </div>
 
-                {typeof selectedBackground.visual.seed === "number" && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onVisualSeedChange(String(selectedBackground.visual.seed))
-                    }
-                    className="text-primary hover:underline"
-                  >
-                    Reuse seed for variations
-                  </button>
-                )}
+                {supportsAdvancedControls &&
+                  typeof selectedBackground.visual.seed === "number" && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onVisualSeedChange(String(selectedBackground.visual.seed))
+                      }
+                      className="text-primary hover:underline"
+                    >
+                      Reuse seed for variations
+                    </button>
+                  )}
               </div>
 
               {/* Session Generated Variations Selector */}
@@ -730,11 +849,23 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 Ready to Generate Background Visual
               </h3>
               <p className="text-muted-foreground mt-1 max-w-md text-xs">
-                Stability AI will generate a text-free background scene at{" "}
-                <span className="text-foreground font-medium">
-                  {stabilityAspectRatio}
-                </span>{" "}
-                aspect ratio matching your prompt above.
+                {activeProvider === "cloudflare" ? (
+                  <>
+                    Cloudflare Workers AI ({activeCapability.displayName}) will generate a clean background scene at{" "}
+                    <span className="text-foreground font-mono font-medium">
+                      {cloudflareDimensions.width} × {cloudflareDimensions.height} px
+                    </span>{" "}
+                    matching your prompt above.
+                  </>
+                ) : (
+                  <>
+                    Stability AI will generate a text-free background scene at{" "}
+                    <span className="text-foreground font-medium">
+                      {stabilityAspectRatio}
+                    </span>{" "}
+                    aspect ratio matching your prompt above.
+                  </>
+                )}
               </p>
               <Button
                 type="button"
@@ -744,7 +875,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 className="bg-primary text-primary-foreground hover:bg-primary/90 mt-5 gap-2 shadow-sm"
               >
                 <IconSparkles className="size-4 text-amber-400" />
-                Generate Background with Stability AI
+                Generate Background with {providerDisplayName}
               </Button>
             </div>
           )}

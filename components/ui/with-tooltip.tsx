@@ -1,4 +1,4 @@
-import { FC } from "react"
+import React from "react"
 import {
   Tooltip,
   TooltipContent,
@@ -6,28 +6,42 @@ import {
   TooltipTrigger
 } from "./tooltip"
 
-interface WithTooltipProps {
+export interface WithTooltipProps {
   display: React.ReactNode
   trigger: React.ReactNode
 
   delayDuration?: number
   side?: "left" | "right" | "top" | "bottom"
+  asChild?: boolean
 }
 
-export const WithTooltip: FC<WithTooltipProps> = ({
-  display,
-  trigger,
+export const WithTooltip = React.forwardRef<
+  HTMLButtonElement,
+  WithTooltipProps & React.ComponentPropsWithoutRef<typeof TooltipTrigger>
+>(
+  (
+    {
+      display,
+      trigger,
+      delayDuration = 500,
+      side = "right",
+      asChild = false,
+      ...props
+    },
+    ref
+  ) => {
+    return (
+      <TooltipProvider delayDuration={delayDuration}>
+        <Tooltip>
+          <TooltipTrigger ref={ref} asChild={asChild} {...props}>
+            {trigger}
+          </TooltipTrigger>
 
-  delayDuration = 500,
-  side = "right"
-}) => {
-  return (
-    <TooltipProvider delayDuration={delayDuration}>
-      <Tooltip>
-        <TooltipTrigger>{trigger}</TooltipTrigger>
+          <TooltipContent side={side}>{display}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+  }
+)
 
-        <TooltipContent side={side}>{display}</TooltipContent>
-      </Tooltip>
-    </TooltipProvider>
-  )
-}
+WithTooltip.displayName = "WithTooltip"

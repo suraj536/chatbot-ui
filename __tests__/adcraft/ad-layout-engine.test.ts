@@ -16,6 +16,8 @@ import {
   drawRoundedRect,
   fitSingleLineText,
   fitTextToBox,
+  renderAdComposition,
+  renderAdCompositionToCanvas,
   wrapText,
   wrapTextLines
 } from "@/lib/adcraft/canvas-renderer"
@@ -650,6 +652,262 @@ describe("AdCraft Phase A3: Ad Layout Engine & Composition Utilities", () => {
       expect(mockCtx.paths).toContain("beginPath")
       expect(mockCtx.paths).toContain("closePath")
       expect(mockCtx.paths.some(p => p.startsWith("quad:"))).toBe(true)
+    })
+  })
+
+  describe("13. Checkpoint 4.1 — Customizable Layout, Placement, Appearance & Canvas Export", () => {
+    it("supports top textPlacement on square/story and right split-screen flip on landscape while keeping bounds valid", () => {
+      const squareTop = calculateAdLayout({
+        ...baseInput,
+        format: "square",
+        description: "Crisp acoustic isolation",
+        styling: {
+          ...baseInput.styling,
+          textPlacement: "top",
+          spacing: "compact"
+        }
+      })
+
+      expect(squareTop.elements.scrim?.direction).toBe("top-to-bottom")
+      expect(squareTop.elements.primaryText.y).toBeGreaterThan(
+        squareTop.elements.headline.y + squareTop.elements.headline.height
+      )
+      expect(squareTop.elements.product.y).toBeGreaterThan(
+        squareTop.elements.primaryText.y
+      )
+
+      const landscapeRight = calculateAdLayout({
+        ...baseInput,
+        format: "landscape",
+        description: "Crisp acoustic isolation",
+        styling: {
+          ...baseInput.styling,
+          textPlacement: "right"
+        }
+      })
+
+      expect(landscapeRight.elements.scrim?.direction).toBe("right-to-left")
+      expect(landscapeRight.elements.headline.align).toBe("right")
+      expect(landscapeRight.elements.headline.x).toBeGreaterThan(
+        landscapeRight.elements.product.x + landscapeRight.elements.product.width
+      )
+    })
+
+    it("applies custom textAlign, fontScale, productScale, colors, badgeText, and visibility toggles cleanly", () => {
+      const layout = calculateAdLayout(
+        {
+          ...baseInput,
+          format: "portrait",
+          logoImage: "data:image/png;base64,iVBORw0KGgo=",
+          badgeText: "FLASH DEAL 25% OFF",
+          description: "Rich spatial audio profile.",
+          styling: {
+            textPlacement: "bottom",
+            productPlacement: "floating",
+            textAlign: "center",
+            productScale: 0.7,
+            fontScale: 1.1,
+            spacing: "relaxed",
+            primaryColor: "#1E293B",
+            accentColor: "#2563EB",
+            textColor: "dark",
+            customTextColor: "#FACC15",
+            ctaTextColor: "#111827",
+            overlayOpacity: 0.5,
+            backgroundColor: "#0F172A",
+            useSolidBackground: true,
+            showLogo: false,
+            showBadge: true,
+            showDescription: false
+          }
+        },
+        {
+          background: { width: 1080, height: 1350 },
+          product: { width: 800, height: 800 }
+        }
+      )
+
+      expect(layout.elements.logo).toBeUndefined()
+      expect(layout.elements.description).toBeUndefined()
+      expect(layout.elements.badge?.text).toBe("FLASH DEAL 25% OFF")
+      expect(layout.elements.badge?.backgroundColor).toBe("#2563EB")
+      expect(layout.elements.badge?.textColor).toBe("#111827")
+      expect(layout.elements.ctaButton.backgroundColor).toBe("#2563EB")
+      expect(layout.elements.ctaButton.textColor).toBe("#111827")
+      expect(layout.elements.headline.color).toBe("#FACC15")
+      expect(layout.elements.headline.align).toBe("center")
+      expect(layout.elements.headline.fontSize).toBe(57) // Math.round(52 * 1.1)
+      expect(layout.elements.scrim?.color).toBe("#1E293B")
+      expect(layout.elements.scrim?.opacity).toBe(0.5)
+      expect(layout.elements.background.fillColor).toBe("#0F172A")
+      expect(layout.elements.background.useSolidBackground).toBe(true)
+
+      const unscaled = calculateAdLayout(
+        {
+          ...baseInput,
+          format: "portrait"
+        },
+        {
+          background: { width: 1080, height: 1350 },
+          product: { width: 800, height: 800 }
+        }
+      )
+      expect(layout.elements.product.width).toBeLessThan(
+        unscaled.elements.product.width
+      )
+    })
+
+    it("accepts optional productImage while still rejecting invalid remote productImage URLs", () => {
+      const { productImage: _omitted, ...withoutProduct } = baseInput
+      const okResult = AdCompositionInputSchema.safeParse(withoutProduct)
+      expect(okResult.success).toBe(true)
+
+      const badProductResult = AdCompositionInputSchema.safeParse({
+        ...baseInput,
+        productImage: "https://example.com/product.png"
+      })
+      expect(badProductResult.success).toBe(false)
+    })
+
+    it("renders edited text, right-aligned coordinates, solid backdrop, and exports edited blob via renderAdComposition", async () => {
+      const originalImage = global.Image
+      const fillTextCalls: Array<{ text: string; x: number; fillStyle: string }> = []
+      const fillRectCalls: Array<{ w: number; h: number; fillStyle: any }> = []
+      const gradients: Array<{ stops: Array<[number, string]> }> = []
+
+      class MockImage {
+        crossOrigin = ""
+        naturalWidth = 1080
+        naturalHeight = 1080
+        width = 1080
+        height = 1080
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        private _src = ""
+        set src(val: string) {
+          this._src = val
+          setTimeout(() => this.onload?.(), 0)
+        }
+        get src() {
+          return this._src
+        }
+      }
+      global.Image = MockImage as any
+
+      let fontNow = "normal 16px sans-serif"
+      let fillStyleNow: any = "#000000"
+      let textAlignNow = "left"
+      const mockCtx = {
+        get font() {
+          return fontNow
+        },
+        set font(val: string) {
+          fontNow = val
+        },
+        get fillStyle() {
+          return fillStyleNow
+        },
+        set fillStyle(val: any) {
+          fillStyleNow = val
+        },
+        get textAlign() {
+          return textAlignNow
+        },
+        set textAlign(val: string) {
+          textAlignNow = val
+        },
+        imageSmoothingEnabled: false,
+        imageSmoothingQuality: "low",
+        textBaseline: "top",
+        shadowColor: "",
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        save: jest.fn(),
+        restore: jest.fn(),
+        beginPath: jest.fn(),
+        roundRect: jest.fn(),
+        fill: jest.fn(),
+        drawImage: jest.fn(),
+        fillRect: jest.fn((_x: number, _y: number, w: number, h: number) => {
+          fillRectCalls.push({ w, h, fillStyle: fillStyleNow })
+        }),
+        fillText: jest.fn((text: string, x: number) => {
+          fillTextCalls.push({
+            text,
+            x,
+            fillStyle: String(fillStyleNow)
+          })
+        }),
+        measureText: (text: string) => ({ width: text.length * 10 }),
+        createLinearGradient: () => {
+          const stops: Array<[number, string]> = []
+          const grad = {
+            addColorStop: (offset: number, color: string) => {
+              stops.push([offset, color])
+            }
+          }
+          gradients.push({ stops })
+          return grad
+        }
+      }
+
+      const mockCanvas = {
+        width: 0,
+        height: 0,
+        getContext: jest.fn(() => mockCtx),
+        toBlob: (cb: (b: Blob | null) => void, mime: string) => {
+          cb(new Blob(["edited-ad-bytes"], { type: mime }))
+        }
+      } as unknown as HTMLCanvasElement
+
+      try {
+        const result = await renderAdComposition(
+          {
+            ...baseInput,
+            headline: "Edited Final Headline",
+            primaryText: "Edited body messaging ready for campaign launch.",
+            callToAction: "Buy Today",
+            badgeText: "EDITED 30% OFF",
+            styling: {
+              textPlacement: "right",
+              productPlacement: "center",
+              textAlign: "right",
+              primaryColor: "#112233",
+              accentColor: "#16A34A",
+              textColor: "light",
+              customTextColor: "#FDE047",
+              ctaTextColor: "#FFFFFF",
+              overlayOpacity: 0.6,
+              backgroundColor: "#090D16",
+              useSolidBackground: true
+            },
+            outputFormat: "webp",
+            quality: 0.88
+          },
+          mockCanvas
+        )
+
+        expect(result.dimensions).toEqual({ width: 1080, height: 1080 })
+        expect(result.mimeType).toBe("image/webp")
+        expect(result.blob.size).toBeGreaterThan(0)
+
+        // Solid background painted across entire canvas without drawing background image
+        expect(fillRectCalls.some(r => r.fillStyle === "#090D16" && r.w === 1080 && r.h === 1080)).toBe(true)
+        // Only product image drawn (background skipped due to useSolidBackground)
+        expect(mockCtx.drawImage).toHaveBeenCalledTimes(1)
+        // Scrim tinted with primaryColor (#112233 -> rgb(17, 34, 51)) and custom opacity 0.6
+        expect(gradients[0]?.stops[0]?.[1]).toBe("rgba(17, 34, 51, 0.6)")
+        // Right-aligned headline placed at right edge (60 + 960 = 1020)
+        const hlDraw = fillTextCalls.find(c => c.text.includes("Edited Final"))
+        expect(hlDraw?.x).toBe(1020)
+        expect(hlDraw?.fillStyle).toBe("#FDE047")
+        // Edited CTA & badge drawn
+        expect(fillTextCalls.some(c => c.text === "Buy Today")).toBe(true)
+        expect(fillTextCalls.some(c => c.text === "EDITED 30% OFF")).toBe(true)
+      } finally {
+        global.Image = originalImage
+      }
     })
   })
 })

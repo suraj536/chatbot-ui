@@ -23,6 +23,17 @@ jest.mock("../../lib/server/adcraft/generate-ad-visual", () => {
   }
 })
 
+const mockGenerateCloudflareVisual = jest.fn()
+jest.mock("../../lib/server/adcraft/generate-cloudflare-visual", () => {
+  const actual = jest.requireActual(
+    "../../lib/server/adcraft/generate-cloudflare-visual"
+  )
+  return {
+    ...actual,
+    generateCloudflareVisual: (...args: any[]) => mockGenerateCloudflareVisual(...args)
+  }
+})
+
 describe("POST /api/adcraft/generate-visual API Route", () => {
   const mockUser = { id: "user-456", email: "creator@adcraft.ai" }
   const mockProfile = {
@@ -326,5 +337,248 @@ describe("POST /api/adcraft/generate-visual API Route", () => {
     const json = await response.json()
     expect(json.code).toBe("RATE_LIMIT_OR_CREDITS_EXHAUSTED")
     expect(json.message).toContain("rate limit reached or credits exhausted")
+  })
+
+  // ==========================================================================
+  // CHECKPOINT 1 — MULTI-PROVIDER CLOUDFLARE WORKERS AI DISPATCH TESTS
+  // ==========================================================================
+  describe("Cloudflare Workers AI Multi-Provider Dispatch", () => {
+    const validCloudflareBody = {
+      provider: "cloudflare" as const,
+      backgroundPrompt:
+        "Warm minimalist oak table bathed in natural sunlight with dark espresso studio tones and clean negative space on the right.",
+      format: "square" as const,
+      model: "@cf/black-forest-labs/flux-2-klein-9b" as const
+    }
+
+    const originalAccountId = process.env.CLOUDFLARE_ACCOUNT_ID
+    const originalApiToken = process.env.CLOUDFLARE_API_TOKEN
+
+    afterEach(() => {
+      if (originalAccountId !== undefined) {
+        process.env.CLOUDFLARE_ACCOUNT_ID = originalAccountId
+      } else {
+        delete process.env.CLOUDFLARE_ACCOUNT_ID
+      }
+
+      if (originalApiToken !== undefined) {
+        process.env.CLOUDFLARE_API_TOKEN = originalApiToken
+      } else {
+        delete process.env.CLOUDFLARE_API_TOKEN
+      }
+    })
+
+    it("returns 400 MISSING_API_KEY without exposing env var names when Cloudflare server credentials are missing", async () => {
+      delete process.env.CLOUDFLARE_ACCOUNT_ID
+      delete process.env.CLOUDFLARE_API_TOKEN
+
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        }
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      const request = {
+        json: jest.fn().mockResolvedValue(validCloudflareBody)
+      } as unknown as Request
+
+      const response = await POST(request)
+      expect(response.status).toBe(400)
+      const json = await response.json()
+      expect(json.code).toBe("MISSING_API_KEY")
+      expect(json.message).toContain("Cloudflare Workers AI credentials are not configured")
+      expect(json.message).not.toContain("CLOUDFLARE_ACCOUNT_ID")
+      expect(json.message).not.toContain("CLOUDFLARE_API_TOKEN")
+      expect(mockGenerateCloudflareVisual).not.toHaveBeenCalled()
+    })
+
+    it("keeps Stability AI unaffected when Cloudflare credentials are missing", async () => {
+      delete process.env.CLOUDFLARE_ACCOUNT_ID
+      delete process.env.CLOUDFLARE_API_TOKEN
+
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+      mockGenerateAdvertisingVisual.mockResolvedValue(mockGeneratedVisual)
+
+      const request = {
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request
+
+      const response = await POST(request)
+      expect(response.status).toBe(200)
+      expect(mockGenerateAdvertisingVisual).toHaveBeenCalledTimes(1)
+      expect(mockGenerateCloudflareVisual).not.toHaveBeenCalled()
+    })
+
+    it("dispatches Cloudflare request cleanly without requiring Stability profile key and enforces workspace authorization", async () => {
+      process.env.CLOUDFLARE_ACCOUNT_ID = "acct_cf_test_987654321"
+      process.env.CLOUDFLARE_API_TOKEN = "cf_secret_token_987654321"
+
+      const mockFrom = jest.fn((table: string) => {
+        if (table === "workspaces") {
+          return {
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            maybeSingle: jest.fn().mockResolvedValue({
+              data: { id: "11111111-2222-4333-8444-555555555555", user_id: mockUser.id },
+              error: null
+            })
+          }
+        }
+        throw new Error(`Unexpected table query: ${table}`)
+      })
+
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: mockFrom
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      const mockJpegVisual = {
+        base64: mockBase64Image,
+        dataUrl: `data:image/jpeg;base64,${mockBase64Image}`,
+        format: "jpeg" as const,
+        aspectRatio: "1:1",
+        finishReason: "SUCCESS",
+        width: 1024,
+        height: 1024
+      }
+      mockGenerateCloudflareVisual.mockResolvedValue(mockJpegVisual)
+
+      const request = {
+        json: jest.fn().mockResolvedValue({
+          ...validCloudflareBody,
+          workspaceId: "11111111-2222-4333-8444-555555555555"
+        })
+      } as unknown as Request
+
+      const response = await POST(request)
+      expect(response.status).toBe(200)
+
+      // Profiles table should not be queried for Cloudflare requests
+      expect(mockFrom).not.toHaveBeenCalledWith("profiles")
+      expect(mockFrom).toHaveBeenCalledWith("workspaces")
+
+      expect(mockGenerateCloudflareVisual).toHaveBeenCalledWith({
+        request: expect.objectContaining({
+          provider: "cloudflare",
+          backgroundPrompt: validCloudflareBody.backgroundPrompt,
+          format: "square",
+          model: "@cf/black-forest-labs/flux-2-klein-9b"
+        }),
+        accountId: "acct_cf_test_987654321",
+        apiToken: "cf_secret_token_987654321",
+        modelId: "@cf/black-forest-labs/flux-2-klein-9b"
+      })
+      expect(mockGenerateAdvertisingVisual).not.toHaveBeenCalled()
+
+      const json = await response.json()
+      expect(json.success).toBe(true)
+      expect(json.data.image.format).toBe("jpeg")
+      expect(json.data.image.dataUrl).toBe(`data:image/jpeg;base64,${mockBase64Image}`)
+      expect(json.data.format.generatedWidth).toBe(1024)
+      expect(json.data.format.generatedHeight).toBe(1024)
+      expect(json.data.metadata.provider).toBe("cloudflare")
+      expect(json.data.metadata.model).toBe("@cf/black-forest-labs/flux-2-klein-9b")
+    })
+
+    it("rejects mismatched provider/model or unsupported Cloudflare parameters at route validation", async () => {
+      process.env.CLOUDFLARE_ACCOUNT_ID = "acct_cf_test_987654321"
+      process.env.CLOUDFLARE_API_TOKEN = "cf_secret_token_987654321"
+
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        }
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      const mismatchReq = {
+        json: jest.fn().mockResolvedValue({
+          ...validCloudflareBody,
+          model: "stability-image-ultra"
+        })
+      } as unknown as Request
+      const mismatchRes = await POST(mismatchReq)
+      expect(mismatchRes.status).toBe(400)
+      expect((await mismatchRes.json()).code).toBe("VALIDATION_FAILED")
+
+      const unsupportedSeedReq = {
+        json: jest.fn().mockResolvedValue({
+          ...validCloudflareBody,
+          seed: 42
+        })
+      } as unknown as Request
+      const unsupportedSeedRes = await POST(unsupportedSeedReq)
+      expect(unsupportedSeedRes.status).toBe(400)
+      expect((await unsupportedSeedRes.json()).code).toBe("VALIDATION_FAILED")
+
+      const unsupportedNegReq = {
+        json: jest.fn().mockResolvedValue({
+          ...validCloudflareBody,
+          negativePrompt: "no text"
+        })
+      } as unknown as Request
+      const unsupportedNegRes = await POST(unsupportedNegReq)
+      expect(unsupportedNegRes.status).toBe(400)
+      expect((await unsupportedNegRes.json()).code).toBe("VALIDATION_FAILED")
+    })
+
+    it("propagates sanitized Cloudflare AdVisualGenerationError status and message", async () => {
+      process.env.CLOUDFLARE_ACCOUNT_ID = "acct_cf_test_987654321"
+      process.env.CLOUDFLARE_API_TOKEN = "cf_secret_token_987654321"
+
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        }
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      mockGenerateCloudflareVisual.mockRejectedValue(
+        new AdVisualGenerationError(
+          "Cloudflare Workers AI rate limit reached or free daily Neuron quota exhausted. Please try again later.",
+          429,
+          "RATE_LIMIT_OR_CREDITS_EXHAUSTED"
+        )
+      )
+
+      const request = {
+        json: jest.fn().mockResolvedValue(validCloudflareBody)
+      } as unknown as Request
+
+      const response = await POST(request)
+      expect(response.status).toBe(429)
+      const json = await response.json()
+      expect(json.code).toBe("RATE_LIMIT_OR_CREDITS_EXHAUSTED")
+      expect(json.message).toContain("Neuron quota exhausted")
+    })
   })
 })

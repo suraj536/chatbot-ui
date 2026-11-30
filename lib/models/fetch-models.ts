@@ -60,16 +60,30 @@ export const fetchHostedModels = async (profile: Tables<"profiles">) => {
 }
 
 export const fetchOllamaModels = async () => {
+  const url = process.env.NEXT_PUBLIC_OLLAMA_URL
+  if (!url) {
+    return []
+  }
+
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), 2000)
+
   try {
-    const response = await fetch(
-      process.env.NEXT_PUBLIC_OLLAMA_URL + "/api/tags"
-    )
+    const response = await fetch(`${url}/api/tags`, {
+      signal: controller.signal
+    })
+
+    clearTimeout(timeoutId)
 
     if (!response.ok) {
-      throw new Error(`Ollama server is not responding.`)
+      throw new Error(`Ollama server responded with status: ${response.status}`)
     }
 
     const data = await response.json()
+
+    if (!data?.models || !Array.isArray(data.models)) {
+      return []
+    }
 
     const localModels: LLM[] = data.models.map((model: any) => ({
       modelId: model.name as LLMID,
@@ -81,8 +95,15 @@ export const fetchOllamaModels = async () => {
     }))
 
     return localModels
-  } catch (error) {
-    console.warn("Error fetching Ollama models: " + error)
+  } catch (error: any) {
+    clearTimeout(timeoutId)
+    // Connection refused / offline is expected when Ollama is not running locally
+    if (error?.name === "AbortError") {
+      console.info(`Ollama connection timed out at ${url}. Local models are unavailable.`)
+    } else {
+      console.info(`Ollama server not reachable at ${url} (${error?.message || "offline"}). Local models are unavailable.`)
+    }
+    return []
   }
 }
 
