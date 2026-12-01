@@ -127,31 +127,31 @@ const TEXT_PLACEMENT_OPTIONS: Array<{
   id: AdCompositionStyling["textPlacement"]
   label: string
 }> = [
-  { id: "bottom", label: "Bottom Stack" },
-  { id: "top", label: "Top Stack" },
-  { id: "center", label: "Centered" },
-  { id: "left", label: "Left Column" },
-  { id: "right", label: "Right Column" }
-]
+    { id: "bottom", label: "Bottom Stack" },
+    { id: "top", label: "Top Stack" },
+    { id: "center", label: "Centered" },
+    { id: "left", label: "Left Column" },
+    { id: "right", label: "Right Column" }
+  ]
 
 const PRODUCT_PLACEMENT_OPTIONS: Array<{
   id: AdCompositionStyling["productPlacement"]
   label: string
 }> = [
-  { id: "center", label: "Center" },
-  { id: "floating", label: "Floating High" },
-  { id: "bottom", label: "Lower" },
-  { id: "right", label: "Right" }
-]
+    { id: "center", label: "Center" },
+    { id: "floating", label: "Floating High" },
+    { id: "bottom", label: "Lower" },
+    { id: "right", label: "Right" }
+  ]
 
 const SPACING_OPTIONS: Array<{
   id: NonNullable<AdCompositionStyling["spacing"]>
   label: string
 }> = [
-  { id: "compact", label: "Compact" },
-  { id: "normal", label: "Balanced" },
-  { id: "relaxed", label: "Relaxed" }
-]
+    { id: "compact", label: "Compact" },
+    { id: "normal", label: "Balanced" },
+    { id: "relaxed", label: "Relaxed" }
+  ]
 
 const PRESET_ACCENT_SWATCHES = [
   "#FF4500",
@@ -645,7 +645,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   <label
                     key={opt.id}
                     className={cn(
-                      "cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                      "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                       selected
                         ? "border-primary bg-primary/10 text-primary"
                         : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
@@ -704,7 +704,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     <label
                       key={opt.id}
                       className={cn(
-                        "cursor-pointer rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors",
+                        "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                         selected
                           ? "border-primary bg-primary/10 text-primary"
                           : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
@@ -923,7 +923,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         <label
                           key={opt.id}
                           className={cn(
-                            "cursor-pointer rounded border px-2 py-1 text-[11px] font-medium transition-colors",
+                            "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded border px-2 py-1 text-[11px] font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                             selected
                               ? "border-primary bg-primary/10 text-primary"
                               : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
@@ -1738,7 +1738,9 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     type="button"
                     variant="outline"
                     size="sm"
-                    disabled={isExporting}
+                    disabled={
+                      isExporting || isGeneratingCopy || !hasExportableVariation
+                    }
                     onClick={() => onExportAllVariations()}
                     className="gap-2"
                   >
@@ -1749,7 +1751,11 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               <Button
                 type="button"
                 size="sm"
-                disabled={isExporting || Boolean(compositionInputError)}
+                disabled={
+                  isExporting ||
+                  isGeneratingCopy ||
+                  Boolean(compositionInputError)
+                }
                 onClick={() => onExportAd()}
                 className="bg-primary text-primary-foreground hover:bg-primary/90 gap-2 shadow-sm"
               >

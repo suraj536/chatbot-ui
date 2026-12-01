@@ -269,9 +269,9 @@ export function normalizeHexColor(value: string | undefined): string | null {
   const full =
     raw.length === 3
       ? raw
-          .split("")
-          .map(ch => ch + ch)
-          .join("")
+        .split("")
+        .map(ch => ch + ch)
+        .join("")
       : raw
   return `#${full.toUpperCase()}`
 }
@@ -787,9 +787,9 @@ export function createAdVariation({
   const ctaBase = preserveEmptyCopy
     ? baseEditableCopy.callToAction
     : baseEditableCopy.callToAction ||
-      generatedCopy?.callToAction ||
-      config.callToAction ||
-      "Learn More"
+    generatedCopy?.callToAction ||
+    config.callToAction ||
+    "Learn More"
 
   const step1Badge = deriveBadgeTextFromConfig(config)
   const resolvedBadge =

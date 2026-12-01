@@ -604,12 +604,12 @@ export function useAdStudio(
     isSupportedGeminiModel(options?.defaultGeminiModel)
       ? options!.defaultGeminiModel
       : resolvedDefaultCopyProvider === "gemini" &&
-          isSupportedGeminiModel(options?.defaultCopyModel)
+        isSupportedGeminiModel(options?.defaultCopyModel)
         ? options!.defaultCopyModel
         : resolveDefaultGeminiModel()
   const resolvedDefaultCopyModel: SupportedCopyModel =
     hasOptionModel &&
-    getCopyProviderForModel(options?.defaultCopyModel) ===
+      getCopyProviderForModel(options?.defaultCopyModel) ===
       resolvedDefaultCopyProvider
       ? (options!.defaultCopyModel as SupportedCopyModel)
       : resolvedDefaultCopyProvider === "gemini"
@@ -643,7 +643,7 @@ export function useAdStudio(
       : resolvedDefaultCopyProvider
   const initialCopyModel: SupportedCopyModel =
     hasInitialModel &&
-    getCopyProviderForModel(initialState?.copyModel) === initialCopyProvider
+      getCopyProviderForModel(initialState?.copyModel) === initialCopyProvider
       ? (initialState!.copyModel as SupportedCopyModel)
       : initialState?.copyProvider
         ? initialCopyProvider === "gemini"
@@ -689,7 +689,7 @@ export function useAdStudio(
   )
   const [backgroundPrompt, setBackgroundPrompt] = useState<string>(
     initialState?.editableCopy?.backgroundPrompt ??
-      initialEditableCopy.backgroundPrompt
+    initialEditableCopy.backgroundPrompt
   )
   const [isGeneratingCopy, setIsGeneratingCopy] = useState<boolean>(
     initialState?.isGeneratingCopy ?? false
@@ -1060,14 +1060,14 @@ export function useAdStudio(
           size: file.size,
           ...(meta
             ? {
-                width: meta.width,
-                height: meta.height,
-                hasAlpha: meta.hasAlpha,
-                mimeType: meta.mimeType
-              }
+              width: meta.width,
+              height: meta.height,
+              hasAlpha: meta.hasAlpha,
+              mimeType: meta.mimeType
+            }
             : {
-                mimeType: file.type || null
-              })
+              mimeType: file.type || null
+            })
         })
         setValidationErrors(prev => {
           const next = { ...prev }
@@ -1187,8 +1187,8 @@ export function useAdStudio(
 
       const targetModel: SupportedCopyModel =
         override?.model &&
-        isSupportedCopyModel(override.model) &&
-        getCopyProviderForModel(override.model) === targetProvider
+          isSupportedCopyModel(override.model) &&
+          getCopyProviderForModel(override.model) === targetProvider
           ? override.model
           : getCopyProviderForModel(copyModel) === targetProvider
             ? copyModel
@@ -1253,24 +1253,24 @@ export function useAdStudio(
         const abortPromise =
           controller !== null
             ? new Promise<never>((_resolve, reject) => {
-                abortListener = () => {
-                  const abortErr = new Error("The operation was aborted.")
-                  abortErr.name = "AbortError"
-                  reject(abortErr)
-                }
-                if (controller.signal.aborted) {
-                  abortListener()
-                  return
-                }
-                controller.signal.addEventListener("abort", abortListener, {
-                  once: true
-                })
-                clientTimeoutId = setTimeout(() => {
-                  clientTimedOut = true
-                  controller.abort()
-                }, CLIENT_COPY_REQUEST_TIMEOUT_MS)
-                copyTimeoutIdRef.current = clientTimeoutId
+              abortListener = () => {
+                const abortErr = new Error("The operation was aborted.")
+                abortErr.name = "AbortError"
+                reject(abortErr)
+              }
+              if (controller.signal.aborted) {
+                abortListener()
+                return
+              }
+              controller.signal.addEventListener("abort", abortListener, {
+                once: true
               })
+              clientTimeoutId = setTimeout(() => {
+                clientTimedOut = true
+                controller.abort()
+              }, CLIENT_COPY_REQUEST_TIMEOUT_MS)
+              copyTimeoutIdRef.current = clientTimeoutId
+            })
             : null
 
         const fetchPromise = fetch("/api/adcraft/generate-copy", {
@@ -1304,8 +1304,8 @@ export function useAdStudio(
 
         const requestId = sanitizeClientDiagnosticToken(
           res.headers?.get?.("X-Request-Id") ??
-            res.headers?.get?.("x-request-id") ??
-            data?.requestId
+          res.headers?.get?.("x-request-id") ??
+          data?.requestId
         )
 
         if (!res.ok || !data?.success) {
@@ -1324,64 +1324,64 @@ export function useAdStudio(
               : null
           const upstreamStatus =
             typeof rawDiagnostics?.upstreamStatus === "number" &&
-            Number.isInteger(rawDiagnostics.upstreamStatus)
+              Number.isInteger(rawDiagnostics.upstreamStatus)
               ? rawDiagnostics.upstreamStatus
               : undefined
           const providerErrorCode =
             typeof rawDiagnostics?.providerErrorCode === "number" &&
-            Number.isFinite(rawDiagnostics.providerErrorCode)
+              Number.isFinite(rawDiagnostics.providerErrorCode)
               ? rawDiagnostics.providerErrorCode
               : sanitizeClientDiagnosticToken(rawDiagnostics?.providerErrorCode)
           const providerReason =
             typeof rawDiagnostics?.providerReason === "string"
               ? sanitizeClientErrorMessage(rawDiagnostics.providerReason, "") ||
-                undefined
+              undefined
               : undefined
           const finishReason = sanitizeClientDiagnosticToken(
             rawDiagnostics?.finishReason
           )
           const retryCount =
             typeof rawDiagnostics?.retryCount === "number" &&
-            Number.isInteger(rawDiagnostics.retryCount) &&
-            rawDiagnostics.retryCount >= 0
+              Number.isInteger(rawDiagnostics.retryCount) &&
+              rawDiagnostics.retryCount >= 0
               ? rawDiagnostics.retryCount
               : undefined
           const retryAfterSeconds =
             typeof rawDiagnostics?.retryAfterSeconds === "number" &&
-            Number.isFinite(rawDiagnostics.retryAfterSeconds) &&
-            rawDiagnostics.retryAfterSeconds >= 0
+              Number.isFinite(rawDiagnostics.retryAfterSeconds) &&
+              rawDiagnostics.retryAfterSeconds >= 0
               ? rawDiagnostics.retryAfterSeconds
               : undefined
           const modelId = sanitizeClientModelId(rawDiagnostics?.modelId)
           const timeoutMs =
             typeof rawDiagnostics?.timeoutMs === "number" &&
-            Number.isFinite(rawDiagnostics.timeoutMs) &&
-            rawDiagnostics.timeoutMs > 0
+              Number.isFinite(rawDiagnostics.timeoutMs) &&
+              rawDiagnostics.timeoutMs > 0
               ? Math.round(rawDiagnostics.timeoutMs)
               : undefined
           const failurePhase =
             typeof rawDiagnostics?.failurePhase === "string" &&
-            ALLOWED_COPY_FAILURE_PHASES.has(
-              rawDiagnostics.failurePhase as CopyFailurePhase
-            )
+              ALLOWED_COPY_FAILURE_PHASES.has(
+                rawDiagnostics.failurePhase as CopyFailurePhase
+              )
               ? (rawDiagnostics.failurePhase as CopyFailurePhase)
               : undefined
           const attempt =
             typeof rawDiagnostics?.attempt === "number" &&
-            Number.isInteger(rawDiagnostics.attempt) &&
-            rawDiagnostics.attempt >= 1
+              Number.isInteger(rawDiagnostics.attempt) &&
+              rawDiagnostics.attempt >= 1
               ? rawDiagnostics.attempt
               : undefined
           const headersDurationMs =
             typeof rawDiagnostics?.headersDurationMs === "number" &&
-            Number.isFinite(rawDiagnostics.headersDurationMs) &&
-            rawDiagnostics.headersDurationMs >= 0
+              Number.isFinite(rawDiagnostics.headersDurationMs) &&
+              rawDiagnostics.headersDurationMs >= 0
               ? Math.round(rawDiagnostics.headersDurationMs)
               : undefined
           const streamDurationMs =
             typeof rawDiagnostics?.streamDurationMs === "number" &&
-            Number.isFinite(rawDiagnostics.streamDurationMs) &&
-            rawDiagnostics.streamDurationMs >= 0
+              Number.isFinite(rawDiagnostics.streamDurationMs) &&
+              rawDiagnostics.streamDurationMs >= 0
               ? Math.round(rawDiagnostics.streamDurationMs)
               : undefined
 
@@ -1446,7 +1446,7 @@ export function useAdStudio(
         const nextStyling = !isCompositionCustomizedRef.current
           ? resolveInitialCompositionStyling(copy)
           : variationsRef.current.find(v => v.id === activeVariationIdRef.current)
-              ?.styling || resolveInitialCompositionStyling(copy)
+            ?.styling || resolveInitialCompositionStyling(copy)
         const initialVariation = createAdVariation({
           id: "var-1",
           name: "Variation 1 — Primary",
@@ -1885,24 +1885,24 @@ export function useAdStudio(
         const abortPromise =
           controller !== null
             ? new Promise<never>((_resolve, reject) => {
-                abortListener = () => {
-                  const abortErr = new Error("The operation was aborted.")
-                  abortErr.name = "AbortError"
-                  reject(abortErr)
-                }
-                if (controller.signal.aborted) {
-                  abortListener()
-                  return
-                }
-                controller.signal.addEventListener("abort", abortListener, {
-                  once: true
-                })
-                clientTimeoutId = setTimeout(() => {
-                  clientTimedOut = true
-                  controller.abort()
-                }, CLIENT_VISUAL_REQUEST_TIMEOUT_MS)
-                visualTimeoutIdRef.current = clientTimeoutId
+              abortListener = () => {
+                const abortErr = new Error("The operation was aborted.")
+                abortErr.name = "AbortError"
+                reject(abortErr)
+              }
+              if (controller.signal.aborted) {
+                abortListener()
+                return
+              }
+              controller.signal.addEventListener("abort", abortListener, {
+                once: true
               })
+              clientTimeoutId = setTimeout(() => {
+                clientTimedOut = true
+                controller.abort()
+              }, CLIENT_VISUAL_REQUEST_TIMEOUT_MS)
+              visualTimeoutIdRef.current = clientTimeoutId
+            })
             : null
 
         const fetchPromise = fetch("/api/adcraft/generate-visual", {
@@ -1969,7 +1969,7 @@ export function useAdStudio(
         const formatFallback = AD_FORMATS[formatSnapshot]
         const resolvedProviderUsed: VisualProvider =
           metadataInfo?.provider === "cloudflare" ||
-          metadataInfo?.provider === "stability"
+            metadataInfo?.provider === "stability"
             ? metadataInfo.provider
             : providerSnapshot
 

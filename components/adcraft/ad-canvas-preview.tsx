@@ -1,14 +1,71 @@
 "use client"
 
-import React, { FC, useEffect, useRef, useState } from "react"
+import React, { FC, useEffect, useId, useRef, useState } from "react"
 import {
   AD_FORMATS,
   AdCompositionInput,
-  AdComputedLayout
+  AdComputedLayout,
+  AdFormatName
 } from "@/types/adcraft"
 import { renderAdCompositionToCanvas } from "@/lib/adcraft/canvas-renderer"
 import { IconAlertCircle, IconLoader2 } from "@tabler/icons-react"
 import { cn } from "@/lib/utils"
+
+function clearCanvasPixels(canvas: HTMLCanvasElement | null) {
+  if (!canvas) return
+  try {
+    const ctx = canvas.getContext?.("2d")
+    if (
+      ctx &&
+      typeof ctx.clearRect === "function" &&
+      canvas.width > 0 &&
+      canvas.height > 0
+    ) {
+      ctx.clearRect(0, 0, canvas.width, canvas.height)
+    }
+  } catch {
+    // Ignore environments without 2D canvas support
+  }
+}
+
+function buildCanvasAccessibleSummary(
+  input: AdCompositionInput,
+  format: (typeof AD_FORMATS)[AdFormatName],
+  layout: AdComputedLayout | null
+): string {
+  const dims = layout?.dimensions || format
+  const parts: string[] = [
+    `Composed ${format.label} advertisement preview (${dims.width} by ${dims.height} pixels).`,
+    `Headline: ${input.headline.trim()}.`
+  ]
+
+  if (input.primaryText.trim()) {
+    parts.push(`Primary text: ${input.primaryText.trim()}.`)
+  }
+  if (input.styling?.showDescription !== false && input.description?.trim()) {
+    parts.push(`Description: ${input.description.trim()}.`)
+  }
+  if (input.styling?.showBadge !== false && input.badgeText?.trim()) {
+    parts.push(`Badge: ${input.badgeText.trim()}.`)
+  }
+  parts.push(`Call to action: ${input.callToAction.trim()}.`)
+
+  const visualDetails: string[] = [
+    input.styling?.useSolidBackground
+      ? `solid ${input.styling.backgroundColor || "#0F172A"} background`
+      : "background image"
+  ]
+  if (input.productImage && input.styling?.showProduct !== false) {
+    visualDetails.push("product cutout")
+  }
+  if (input.logoImage && input.styling?.showLogo !== false) {
+    visualDetails.push("brand logo")
+  }
+  parts.push(`Visuals: ${visualDetails.join(", ")}.`)
+  parts.push(`Layout: ${input.styling?.textPlacement || "bottom"} text placement.`)
+
+  return parts.join(" ")
+}
 
 export interface AdCanvasPreviewProps {
   compositionInput: AdCompositionInput | null
@@ -33,7 +90,9 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
   canvasTestId = "ad-canvas-preview",
   className
 }) => {
+  const summaryId = useId()
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const hasPaintedRef = useRef<boolean>(false)
   const renderSeqRef = useRef<number>(0)
   const onLayoutComputedRef = useRef(onLayoutComputed)
   const onRenderErrorRef = useRef(onRenderError)
@@ -47,6 +106,8 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
     width: number
     height: number
   } | null>(null)
+  const [renderedLayout, setRenderedLayout] =
+    useState<AdComputedLayout | null>(null)
 
   const activeFormat = compositionInput
     ? AD_FORMATS[compositionInput.format]
@@ -56,8 +117,14 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
     const seqRef = renderSeqRef
     const targetCanvas = canvasRef.current
     if (!compositionInput || !targetCanvas) {
+      if (hasPaintedRef.current) {
+        clearCanvasPixels(targetCanvas)
+        hasPaintedRef.current = false
+      }
       setIsRendering(false)
       setRenderError(null)
+      setRenderedDimensions(null)
+      setRenderedLayout(null)
       onRenderErrorRef.current?.(null)
       onLayoutComputedRef.current?.(null)
       return
@@ -73,13 +140,21 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
           targetCanvas
         )
         if (seq !== seqRef.current) return
+        hasPaintedRef.current = true
         setCanvasSupported(true)
         setRenderError(null)
         setRenderedDimensions(result.layout.dimensions)
+        setRenderedLayout(result.layout)
         onRenderErrorRef.current?.(null)
         onLayoutComputedRef.current?.(result.layout)
       } catch (err: any) {
         if (seq !== seqRef.current) return
+        if (hasPaintedRef.current) {
+          clearCanvasPixels(targetCanvas)
+          hasPaintedRef.current = false
+        }
+        setRenderedDimensions(null)
+        setRenderedLayout(null)
         const msg =
           typeof err?.message === "string" && err.message.trim()
             ? err.message.trim()
@@ -107,6 +182,25 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
   }, [compositionInput, debounceMs])
 
   const displayError = compositionInputError || renderError
+  const hasComposedSummary = Boolean(
+    !compact &&
+      canvasSupported &&
+      compositionInput &&
+      renderedDimensions &&
+      !displayError
+  )
+  const accessibleSummary =
+    hasComposedSummary && compositionInput
+      ? buildCanvasAccessibleSummary(
+          compositionInput,
+          activeFormat,
+          renderedLayout
+        )
+      : null
+
+  const canvasAriaLabel = compact
+    ? `Variation canvas preview (${activeFormat.width} by ${activeFormat.height} pixels)`
+    : `Live composed advertisement preview (${activeFormat.width} by ${activeFormat.height} pixels)`
 
   return (
     <div className={cn(compact ? "space-y-1.5" : "space-y-3", className)}>
@@ -117,9 +211,18 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
         )}
       >
         <div
+          data-testid="ad-canvas-aspect-frame"
           className={cn(
             "bg-background relative w-full overflow-hidden rounded-md border shadow-sm",
-            compact ? "max-w-[260px]" : "max-w-[380px]",
+            compact
+              ? "max-w-[260px]"
+              : activeFormat.name === "story"
+                ? "max-w-[250px] sm:max-w-[260px]"
+                : activeFormat.name === "portrait"
+                  ? "max-w-[320px]"
+                  : activeFormat.name === "landscape"
+                    ? "max-w-[420px]"
+                    : "max-w-[380px]",
             activeFormat.name === "square" && "aspect-square",
             activeFormat.name === "portrait" && "aspect-[4/5]",
             activeFormat.name === "story" && "aspect-[9/16]",
@@ -129,16 +232,29 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
           <canvas
             ref={canvasRef}
             data-testid={canvasTestId}
-            aria-label={`Live composed advertisement preview (${activeFormat.width} by ${activeFormat.height} pixels)`}
+            aria-label={canvasAriaLabel}
+            aria-describedby={hasComposedSummary ? summaryId : undefined}
             className="block size-full object-contain"
           />
+
+          {hasComposedSummary && accessibleSummary && (
+            <span
+              id={summaryId}
+              data-testid="ad-canvas-sr-summary"
+              className="sr-only"
+            >
+              {accessibleSummary}
+            </span>
+          )}
 
           {!canvasSupported && compositionInput && (
             <div
               data-testid="ad-canvas-fallback-summary"
               className={cn(
-                "bg-background/95 absolute inset-0 flex flex-col justify-between",
-                compact ? "p-2.5 text-[11px]" : "p-4 text-xs"
+                "bg-background/95 absolute inset-0 flex min-h-0 flex-col justify-between gap-2 overflow-y-auto break-words",
+                compact || activeFormat.name === "landscape"
+                  ? "p-2.5 text-[11px]"
+                  : "p-4 text-xs"
               )}
             >
               <div className="space-y-1">
@@ -152,7 +268,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
                   </p>
                 )}
               </div>
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 {compositionInput.badgeText && (
                   <span className="rounded px-2 py-0.5 text-[10px] font-semibold">
                     {compositionInput.badgeText}
@@ -167,10 +283,11 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
 
           {isRendering && (
             <div
-              aria-live="polite"
-              className="bg-background/70 absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium shadow-xs backdrop-blur-xs"
+              aria-hidden={compact ? "true" : undefined}
+              aria-live={compact ? undefined : "polite"}
+              className="bg-background/70 shadow-xs backdrop-blur-xs absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
             >
-              <IconLoader2 className="size-3 animate-spin" />
+              <IconLoader2 aria-hidden="true" className="size-3 animate-spin" />
               Rendering
             </div>
           )}
@@ -186,10 +303,12 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
 
       {displayError && (
         <div
-          role="alert"
+          role={compact ? undefined : "status"}
+          aria-live={compact ? undefined : "polite"}
+          aria-atomic={compact ? undefined : "true"}
           className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
         >
-          <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+          <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <div>
             <p className="font-semibold">Composition Preview Notice</p>
             <p className="text-muted-foreground mt-0.5">{displayError}</p>

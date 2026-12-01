@@ -108,7 +108,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   }
 
   // Product drag and drop handlers
-  const handleProductDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleProductDrop = async (e: React.DragEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
     setIsDraggingProduct(false)
@@ -118,7 +118,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   }
 
   // Logo drag and drop handlers
-  const handleLogoDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleLogoDrop = async (e: React.DragEvent<HTMLElement>) => {
     e.preventDefault()
     e.stopPropagation()
     setIsDraggingLogo(false)
@@ -142,7 +142,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
         <CardContent className="space-y-4">
           {/* Product Name */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <Label htmlFor="productName" className="flex items-center gap-1">
                 Product Name <span className="text-destructive">*</span>
               </Label>
@@ -155,14 +155,27 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               placeholder="e.g., Lumina Pro ANC Wireless Headphones"
               value={config.productName}
               maxLength={120}
+              aria-required="true"
+              aria-invalid={Boolean(validationErrors.productName)}
+              aria-describedby={
+                validationErrors.productName ? "productName-error" : undefined
+              }
               onChange={e => onConfigChange("productName", e.target.value)}
               className={cn(
-                validationErrors.productName && "border-destructive focus-visible:ring-destructive"
+                validationErrors.productName &&
+                  "border-destructive focus-visible:ring-destructive"
               )}
             />
             {validationErrors.productName && (
-              <p className="text-destructive flex items-center gap-1 text-xs">
-                <IconAlertCircle className="size-3.5" />
+              <p
+                id="productName-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
                 {validationErrors.productName}
               </p>
             )}
@@ -170,8 +183,11 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
           {/* Product Description */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="productDescription" className="flex items-center gap-1">
+            <div className="flex items-center justify-between gap-2">
+              <Label
+                htmlFor="productDescription"
+                className="flex items-center gap-1"
+              >
                 Product Description <span className="text-destructive">*</span>
               </Label>
               <span className="text-muted-foreground text-xs">
@@ -179,19 +195,35 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               </span>
             </div>
             <TextareaAutosize
+              id="productDescription"
               value={config.productDescription}
               onValueChange={val => onConfigChange("productDescription", val)}
               minRows={3}
               maxRows={8}
               maxLength={2000}
+              aria-required="true"
+              aria-invalid={Boolean(validationErrors.productDescription)}
+              aria-describedby={
+                validationErrors.productDescription
+                  ? "productDescription-error"
+                  : undefined
+              }
               placeholder="Describe your product's key benefits, unique features, and the primary problem it solves for customers..."
               className={cn(
-                validationErrors.productDescription && "border-destructive focus-visible:ring-destructive"
+                validationErrors.productDescription &&
+                  "border-destructive focus-visible:ring-destructive"
               )}
             />
             {validationErrors.productDescription && (
-              <p className="text-destructive flex items-center gap-1 text-xs">
-                <IconAlertCircle className="size-3.5" />
+              <p
+                id="productDescription-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle
+                  aria-hidden="true"
+                  className="size-3.5 shrink-0"
+                />
                 {validationErrors.productDescription}
               </p>
             )}
@@ -308,7 +340,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
         <CardContent className="space-y-4">
           {/* Product Image Uploader */}
           <div className="space-y-2">
-            <Label className="flex items-center justify-between">
+            <Label className="flex flex-wrap items-center justify-between gap-2">
               <span>Product Image</span>
               <span className="text-muted-foreground text-xs">PNG, JPEG, WebP (Max 10MB)</span>
             </Label>
@@ -317,6 +349,8 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               ref={productFileInputRef}
               type="file"
               accept={ALLOWED_IMAGE_TYPES.join(",")}
+              aria-hidden="true"
+              tabIndex={-1}
               className="hidden"
               onChange={e => {
                 if (e.target.files && e.target.files[0]) {
@@ -381,7 +415,12 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 </div>
               </div>
             ) : (
-              <div
+              <button
+                type="button"
+                aria-label="Upload product image"
+                aria-describedby={
+                  validationErrors.productImage ? "productImage-error" : undefined
+                }
                 onDragOver={e => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -395,26 +434,30 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 onDrop={handleProductDrop}
                 onClick={() => productFileInputRef.current?.click()}
                 className={cn(
-                  "hover:bg-muted/30 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition-colors",
+                  "hover:bg-muted/30 ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                   isDraggingProduct ? "border-primary bg-primary/5" : "border-muted-foreground/25",
                   validationErrors.productImage && "border-destructive bg-destructive/5"
                 )}
               >
-                <div className="bg-muted mb-2 flex size-10 items-center justify-center rounded-full">
-                  <IconUpload className="text-muted-foreground size-5" />
-                </div>
-                <p className="text-sm font-medium">
+                <span className="bg-muted mb-2 flex size-10 items-center justify-center rounded-full">
+                  <IconUpload aria-hidden="true" className="text-muted-foreground size-5" />
+                </span>
+                <span className="text-sm font-medium">
                   Click to upload product image or drag and drop
-                </p>
-                <p className="text-muted-foreground mt-1 text-xs">
+                </span>
+                <span className="text-muted-foreground mt-1 text-xs">
                   Transparent PNG or isolated product photography recommended
-                </p>
-              </div>
+                </span>
+              </button>
             )}
 
             {validationErrors.productImage && (
-              <p className="text-destructive flex items-center gap-1 text-xs">
-                <IconAlertCircle className="size-3.5" />
+              <p
+                id="productImage-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
                 {validationErrors.productImage}
               </p>
             )}
@@ -422,7 +465,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
           {/* Brand Logo Uploader (Optional) */}
           <div className="space-y-2">
-            <Label className="flex items-center justify-between">
+            <Label className="flex flex-wrap items-center justify-between gap-2">
               <span>Brand Logo (Optional)</span>
               <span className="text-muted-foreground text-xs">PNG, JPEG, WebP (Max 10MB)</span>
             </Label>
@@ -431,6 +474,8 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               ref={logoFileInputRef}
               type="file"
               accept={ALLOWED_IMAGE_TYPES.join(",")}
+              aria-hidden="true"
+              tabIndex={-1}
               className="hidden"
               onChange={e => {
                 if (e.target.files && e.target.files[0]) {
@@ -441,7 +486,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             />
 
             {logoImage.dataUrl ? (
-              <div className="bg-muted/30 flex items-center justify-between rounded-lg border p-3">
+              <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
                 <div className="flex items-center space-x-3 overflow-hidden">
                   <div className="bg-background relative size-12 shrink-0 overflow-hidden rounded-md border">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -472,7 +517,12 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 </Button>
               </div>
             ) : (
-              <div
+              <button
+                type="button"
+                aria-label="Upload brand logo (Optional)"
+                aria-describedby={
+                  validationErrors.logoImage ? "logoImage-error" : undefined
+                }
                 onDragOver={e => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -486,22 +536,26 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 onDrop={handleLogoDrop}
                 onClick={() => logoFileInputRef.current?.click()}
                 className={cn(
-                  "hover:bg-muted/30 flex cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition-colors",
+                  "hover:bg-muted/30 ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                   isDraggingLogo ? "border-primary bg-primary/5" : "border-muted-foreground/25",
                   validationErrors.logoImage && "border-destructive bg-destructive/5"
                 )}
               >
-                <div className="bg-muted mb-1 flex size-8 items-center justify-center rounded-full">
-                  <IconPhoto className="text-muted-foreground size-4" />
-                </div>
-                <p className="text-xs font-medium">Upload brand logo (Optional)</p>
-                <p className="text-muted-foreground text-[11px]">Transparent PNG works best</p>
-              </div>
+                <span className="bg-muted mb-1 flex size-8 items-center justify-center rounded-full">
+                  <IconPhoto aria-hidden="true" className="text-muted-foreground size-4" />
+                </span>
+                <span className="text-xs font-medium">Upload brand logo (Optional)</span>
+                <span className="text-muted-foreground text-[11px]">Transparent PNG works best</span>
+              </button>
             )}
 
             {validationErrors.logoImage && (
-              <p className="text-destructive flex items-center gap-1 text-xs">
-                <IconAlertCircle className="size-3.5" />
+              <p
+                id="logoImage-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
                 {validationErrors.logoImage}
               </p>
             )}
@@ -511,30 +565,37 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
       {/* 4. Optional Campaign & Commercial Details */}
       <Card>
-        <CardHeader
-          className="cursor-pointer select-none pb-4"
-          onClick={() => setShowAdvanced(prev => !prev)}
-        >
-          <div className="flex items-center justify-between">
-            <div>
-              <CardTitle className="text-lg font-semibold">
-                Commercial Details & Campaign Settings
-              </CardTitle>
-              <CardDescription>
-                Optional promotional offers, pricing, brand name, and custom call to action.
-              </CardDescription>
-            </div>
-            <Button variant="ghost" size="sm" type="button" className="shrink-0">
-              {showAdvanced ? (
-                <IconChevronUp className="size-5" />
-              ) : (
-                <IconChevronDown className="size-5" />
-              )}
-            </Button>
+        <CardHeader className="pb-4">
+          <div className="space-y-1.5">
+            <CardTitle className="text-lg font-semibold">
+              <button
+                type="button"
+                aria-expanded={showAdvanced}
+                aria-controls="commercial-details-panel"
+                onClick={() => setShowAdvanced(prev => !prev)}
+                className="ring-offset-background focus-visible:ring-ring flex w-full items-center justify-between gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              >
+                <span>Commercial Details & Campaign Settings</span>
+                {showAdvanced ? (
+                  <IconChevronUp
+                    aria-hidden="true"
+                    className="text-muted-foreground size-5 shrink-0"
+                  />
+                ) : (
+                  <IconChevronDown
+                    aria-hidden="true"
+                    className="text-muted-foreground size-5 shrink-0"
+                  />
+                )}
+              </button>
+            </CardTitle>
+            <CardDescription>
+              Optional promotional offers, pricing, brand name, and custom call to action.
+            </CardDescription>
           </div>
         </CardHeader>
         {showAdvanced && (
-          <CardContent className="space-y-4 pt-0">
+          <CardContent id="commercial-details-panel" className="space-y-4 pt-0">
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {/* Brand Name */}
               <div className="space-y-1.5">
@@ -654,18 +715,22 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                         <button
                           type="button"
                           onClick={() => handleRemoveFeature(index)}
-                          className="hover:bg-muted text-muted-foreground hover:text-foreground rounded-full p-0.5"
+                          className="hover:bg-muted focus-visible:ring-ring text-muted-foreground hover:text-foreground rounded-full p-0.5 focus-visible:outline-none focus-visible:ring-2"
                           title="Remove feature"
+                          aria-label={`Remove feature ${feat}`}
                         >
-                          <IconX className="size-3" />
+                          <IconX aria-hidden="true" className="size-3" />
                         </button>
                       </Badge>
                     ))}
                   </div>
                 )}
                 {validationErrors.productFeatures && (
-                  <p className="text-destructive flex items-center gap-1 text-xs">
-                    <IconAlertCircle className="size-3.5" />
+                  <p
+                    role="alert"
+                    className="text-destructive flex items-center gap-1 text-xs"
+                  >
+                    <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
                     {validationErrors.productFeatures}
                   </p>
                 )}
@@ -676,13 +741,17 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       </Card>
 
       {/* 5. Advance Step Action */}
-      <div className="flex items-center justify-between border-t pt-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
         <p className="text-muted-foreground text-xs">
           Step 1 of 4: Setup parameters before generating AI advertising copy.
         </p>
-        <Button type="button" onClick={onContinue} className="gap-2">
+        <Button
+          type="button"
+          onClick={onContinue}
+          className="h-auto min-h-10 gap-2 whitespace-normal py-2 text-center"
+        >
           <span>Continue to Copy Generation</span>
-          <IconArrowRight className="size-4" />
+          <IconArrowRight aria-hidden="true" className="size-4 shrink-0" />
         </Button>
       </div>
     </div>

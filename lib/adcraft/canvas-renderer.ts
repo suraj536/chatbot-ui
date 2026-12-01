@@ -15,9 +15,9 @@ function parseRgbChannels(hex?: string): { r: number; g: number; b: number } {
   const full =
     clean.length === 3
       ? clean
-          .split("")
-          .map(ch => ch + ch)
-          .join("")
+        .split("")
+        .map(ch => ch + ch)
+        .join("")
       : clean
   if (full.length !== 6) return { r: 0, g: 0, b: 0 }
   const r = parseInt(full.slice(0, 2), 16)
@@ -438,17 +438,17 @@ export async function renderAdCompositionToCanvas(
     },
     ...(productImg
       ? {
-          product: {
-            width: productImg.naturalWidth || productImg.width || 800,
-            height: productImg.naturalHeight || productImg.height || 800
-          }
+        product: {
+          width: productImg.naturalWidth || productImg.width || 800,
+          height: productImg.naturalHeight || productImg.height || 800
         }
+      }
       : {}),
     logo: logoImg
       ? {
-          width: logoImg.naturalWidth || logoImg.width || 200,
-          height: logoImg.naturalHeight || logoImg.height || 60
-        }
+        width: logoImg.naturalWidth || logoImg.width || 200,
+        height: logoImg.naturalHeight || logoImg.height || 60
+      }
       : undefined
   })
 
@@ -917,8 +917,8 @@ export async function renderAdComposition(
     input.outputFormat === "webp"
       ? "image/webp"
       : input.outputFormat === "jpeg"
-      ? "image/jpeg"
-      : "image/png"
+        ? "image/jpeg"
+        : "image/png"
 
   const rawQuality = input.quality
   const quality =

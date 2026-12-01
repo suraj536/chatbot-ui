@@ -1,6 +1,6 @@
 "use client"
 
-import React, { FC, useCallback, useContext } from "react"
+import React, { FC, useCallback, useContext, useEffect, useRef } from "react"
 import { useRouter } from "next/navigation"
 import { ChatbotUIContext } from "@/context/context"
 import {
@@ -148,6 +148,13 @@ export const AdStudio: FC<AdStudioProps> = ({
     [handleRegenerateVariationCopyAI, selectedWorkspace?.id]
   )
 
+  const studioScrollRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => {
+    if (studioScrollRef.current) {
+      studioScrollRef.current.scrollTop = 0
+    }
+  }, [currentStep])
+
   const currentFormat = AD_FORMATS[config.format]
   const isLandscape = config.format === "landscape"
   const isLandscapeRightCopy =
@@ -213,7 +220,11 @@ export const AdStudio: FC<AdStudioProps> = ({
   ]
 
   return (
-    <div className="flex size-full flex-col overflow-y-auto p-4 sm:p-6 lg:p-8">
+    <div
+      ref={studioScrollRef}
+      data-testid="ad-studio-scroll-container"
+      className="relative flex size-full min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
+    >
       {/* Studio Header */}
       <div className="mb-6 flex flex-col justify-between gap-4 border-b pb-5 md:flex-row md:items-center">
         <div>
@@ -354,7 +365,7 @@ export const AdStudio: FC<AdStudioProps> = ({
       {/* Main Studio Two-Column Grid */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left Column: Active Step Content (7 cols) */}
-        <div className="lg:col-span-7">
+        <div className="min-w-0 lg:col-span-7">
           {currentStep === 1 && (
             <AdStudioConfigStep
               config={config}
@@ -482,7 +493,7 @@ export const AdStudio: FC<AdStudioProps> = ({
         </div>
 
         {/* Right Column: Live Creative Frame Preview (5 cols) */}
-        <div className="lg:col-span-5">
+        <div className="min-w-0 lg:col-span-5">
           <div className="sticky top-6 space-y-4">
             <Card>
               <CardHeader className="pb-3">

@@ -450,7 +450,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     return (
       <Card className="border-border shadow-xs">
         <CardHeader>
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge variant="outline" className="text-xs">
               Step 2 of 4
             </Badge>
@@ -548,7 +548,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               {renderProviderSelector("copyProviderReady")}
               {renderModelSelector("copyModelSelect")}
             </div>
-            <div className="mt-5 flex items-center gap-3">
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-3">
               <Button variant="outline" size="sm" onClick={onPrevStep}>
                 <IconArrowLeft className="mr-1.5 size-3.5" />
                 Edit Settings
@@ -556,9 +556,9 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               <Button
                 size="sm"
                 onClick={() => onGenerateCopy()}
-                className="gap-2 bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
+                className="bg-primary text-primary-foreground hover:bg-primary/90 h-auto min-h-9 gap-2 whitespace-normal py-1.5 text-center shadow-sm"
               >
-                <IconSparkles className="size-4 text-amber-400" />
+                <IconSparkles className="size-4 shrink-0 text-amber-400" />
                 {activeProvider === "template"
                   ? "Generate Template Draft (Non-AI)"
                   : activeProvider === "gemini"
@@ -579,8 +579,8 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     <div className="space-y-6">
           {/* Stale Warning Banner if Step 1 Config Changed */}
       {isCopyStale && (
-        <div className="flex items-center justify-between rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-600 dark:text-amber-400">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-amber-600 dark:text-amber-400">
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             <IconAlertTriangle className="size-4 shrink-0" />
             <span>
               Configuration parameters were modified in Step 1. Your generated copy may not reflect recent changes.
@@ -590,7 +590,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             size="sm"
             variant="outline"
             onClick={() => onGenerateCopy()}
-            className="h-7 text-xs border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/10"
+            className="h-7 shrink-0 border-amber-500/30 text-xs text-amber-600 hover:bg-amber-500/10 dark:text-amber-400"
           >
             <IconRefresh className="mr-1.5 size-3" />
             Regenerate
@@ -701,6 +701,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               onChange={(e) => onCopyFieldChange("headline", e.target.value)}
               placeholder="Catchy advertising headline..."
               maxLength={150}
+              aria-required="true"
               className="text-sm font-medium"
             />
 
@@ -764,12 +765,14 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               </div>
             </div>
             <TextareaAutosize
+              id="copy-primaryText"
               value={editableCopy.primaryText}
               onValueChange={(val) => onCopyFieldChange("primaryText", val)}
               placeholder="Persuasive advertising body text..."
               minRows={3}
               maxRows={6}
               maxLength={600}
+              aria-required="true"
               className="text-sm"
             />
 
@@ -833,12 +836,14 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               </div>
             </div>
             <TextareaAutosize
+              id="copy-description"
               value={editableCopy.description}
               onValueChange={(val) => onCopyFieldChange("description", val)}
               placeholder="Short supporting description or product hook..."
               minRows={2}
               maxRows={4}
               maxLength={350}
+              aria-required="true"
               className="text-sm"
             />
           </div>
@@ -877,15 +882,16 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               onChange={(e) => onCopyFieldChange("callToAction", e.target.value)}
               placeholder="e.g. Shop Now, Claim Offer, Discover More..."
               maxLength={60}
+              aria-required="true"
               className="text-sm"
             />
           </div>
 
           {/* Field 5: Background Generation Prompt (Stability AI Handoff) */}
           <div className="space-y-2 rounded-lg border border-primary/20 bg-primary/5 p-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <IconWand className="size-4 text-primary" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 items-center gap-2">
+                <IconWand className="text-primary size-4 shrink-0" />
                 <Label htmlFor="copy-backgroundPrompt" className="text-xs font-semibold text-foreground">
                   AI Background Prompt (Stability AI Diffusion) <span className="text-destructive">*</span>
                 </Label>
@@ -913,15 +919,21 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               </div>
             </div>
             <TextareaAutosize
+              id="copy-backgroundPrompt"
               value={editableCopy.backgroundPrompt}
               onValueChange={(val) => onCopyFieldChange("backgroundPrompt", val)}
               placeholder="Detailed visual prompt describing the scene, lighting, texture, and aesthetic for background generation..."
               minRows={3}
               maxRows={6}
               maxLength={700}
+              aria-required="true"
+              aria-describedby="copy-backgroundPrompt-help"
               className="text-sm bg-background"
             />
-            <p className="text-[11px] text-muted-foreground">
+            <p
+              id="copy-backgroundPrompt-help"
+              className="text-[11px] text-muted-foreground"
+            >
               This prompt will be fed to Stability AI in Step 3 to generate the commercial background image. You can adjust lighting, composition environment, or textures here.
             </p>
           </div>
@@ -982,7 +994,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           </div>
 
           {/* Navigation Buttons */}
-          <div className="flex items-center justify-between border-t pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
             <Button variant="ghost" size="sm" onClick={onPrevStep}>
               <IconArrowLeft className="mr-1.5 size-3.5" />
               Back to Configuration
@@ -990,10 +1002,10 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             <Button
               size="sm"
               onClick={onNextStep}
-              className="gap-2 bg-primary text-primary-foreground shadow-sm hover:bg-primary/90"
+              className="bg-primary text-primary-foreground hover:bg-primary/90 h-auto min-h-9 gap-2 whitespace-normal py-1.5 text-center shadow-sm"
             >
               Continue to Background Generation
-              <IconArrowRight className="size-4" />
+              <IconArrowRight className="size-4 shrink-0" />
             </Button>
           </div>
         </CardContent>

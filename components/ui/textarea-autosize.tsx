@@ -1,8 +1,18 @@
 import { cn } from "@/lib/utils"
 import { FC } from "react"
-import ReactTextareaAutosize from "react-textarea-autosize"
+import ReactTextareaAutosize, {
+  type TextareaAutosizeProps as ReactTextareaAutosizeProps
+} from "react-textarea-autosize"
 
-interface TextareaAutosizeProps {
+interface TextareaAutosizeProps
+  extends Omit<
+    ReactTextareaAutosizeProps,
+    | "value"
+    | "onKeyDown"
+    | "onPaste"
+    | "onCompositionStart"
+    | "onCompositionEnd"
+  > {
   value: string
   onValueChange: (value: string) => void
 
@@ -31,13 +41,15 @@ export const TextareaAutosize: FC<TextareaAutosizeProps> = ({
   onKeyDown = () => {},
   onPaste = () => {},
   onCompositionStart = () => {},
-  onCompositionEnd = () => {}
+  onCompositionEnd = () => {},
+  onChange,
+  ...props
 }) => {
   return (
     <ReactTextareaAutosize
       ref={textareaRef}
       className={cn(
-        "bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex w-full resize-none rounded-md border-2 px-3 py-2 text-sm focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50",
+        "bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex w-full resize-none rounded-md border-2 px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
         className
       )}
       minRows={minRows}
@@ -45,11 +57,15 @@ export const TextareaAutosize: FC<TextareaAutosizeProps> = ({
       placeholder={placeholder}
       value={value}
       maxLength={maxLength}
-      onChange={event => onValueChange(event.target.value)}
+      onChange={event => {
+        onValueChange(event.target.value)
+        onChange?.(event)
+      }}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onCompositionStart={onCompositionStart}
       onCompositionEnd={onCompositionEnd}
+      {...props}
     />
   )
 }

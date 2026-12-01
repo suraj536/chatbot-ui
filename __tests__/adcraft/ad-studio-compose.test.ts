@@ -751,5 +751,560 @@ describe("Checkpoint 4.1 — Advertisement Editing, Creative Refinement, Preview
         global.fetch = originalFetch
       }
     })
+
+    it("keeps Step 4 sr-only radio inputs contained inside relative labels and resets Studio scroll container on step changes", async () => {
+      const built = buildAdCompositionInput({
+        config: {
+          ...initialStudioConfig,
+          productName: "Lumina",
+          price: "$199",
+          offer: "20% OFF"
+        },
+        editableCopy: { ...mockCopy },
+        badgeText: "$199 • 20% OFF",
+        productImage: { dataUrl: sampleDataUrl },
+        selectedBackground: baseBackgroundItem,
+        styling: {
+          textPlacement: "bottom",
+          productPlacement: "center"
+        }
+      })
+
+      const { container } = render(
+        React.createElement(AdStudioComposeStep, {
+          config: {
+            ...initialStudioConfig,
+            productName: "Lumina",
+            price: "$199",
+            offer: "20% OFF"
+          },
+          generatedCopy: mockCopy,
+          editableCopy: { ...mockCopy },
+          editableBadgeText: "$199 • 20% OFF",
+          productImage: {
+            ...initialAsset,
+            dataUrl: sampleDataUrl,
+            name: "product.png",
+            size: 100
+          },
+          logoImage: initialAsset,
+          compositionStyling: {
+            textPlacement: "bottom",
+            productPlacement: "center",
+            primaryColor: "#000000",
+            accentColor: "#FFFFFF",
+            textColor: "light",
+            ctaTextColor: "#F8FAFC"
+          },
+          compositionInput: built.input,
+          compositionInputError: null,
+          exportFormat: "png",
+          exportQuality: 0.92,
+          isExporting: false,
+          exportError: null,
+          lastExportResult: null,
+          showInlinePreview: false,
+          onCopyFieldChange: jest.fn(),
+          onEditableBadgeTextChange: jest.fn(),
+          onStyleChange: jest.fn(),
+          onStylePatch: jest.fn(),
+          onRestoreCopyFromGenerated: jest.fn(),
+          onResetCompositionStyling: jest.fn(),
+          onExportFormatChange: jest.fn(),
+          onExportQualityChange: jest.fn(),
+          onExportAd: jest.fn(),
+          onPrevStep: jest.fn()
+        })
+      )
+
+      const srInputs = Array.from(container.querySelectorAll("input.sr-only"))
+      expect(srInputs.length).toBeGreaterThanOrEqual(12)
+      srInputs.forEach(inputEl => {
+        const parentLabel = inputEl.closest("label")
+        expect(parentLabel).toBeTruthy()
+        expect(parentLabel!.className).toContain("relative")
+      })
+
+      const originalFetch = global.fetch
+      global.fetch = jest
+        .fn()
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: { copy: mockCopy }
+          })
+        })
+        .mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          json: async () => ({
+            success: true,
+            data: {
+              image: baseBackgroundItem.visual,
+              format: {
+                name: "square",
+                label: "Square (1:1)",
+                width: 1080,
+                height: 1080,
+                aspectRatio: "1:1",
+                stabilityAspectRatio: "1:1"
+              },
+              metadata: {
+                provider: "stability",
+                model: "stability-image-ultra",
+                generatedAt: "2026-12-01T08:00:00Z",
+                promptLength: mockCopy.backgroundPrompt.length
+              }
+            }
+          })
+        }) as any
+
+      try {
+        const studio = render(React.createElement(AdStudio, { workspaceId: "ws-123" }))
+        const scrollContainer = studio.getByTestId("ad-studio-scroll-container")
+        expect(scrollContainer.className).toContain("relative")
+        expect(scrollContainer.className).toContain("min-h-0")
+        expect(scrollContainer.className).toContain("overflow-y-auto")
+        expect(scrollContainer.className).toContain("overflow-x-hidden")
+
+        fireEvent.change(studio.getByLabelText(/Product Name/i), {
+          target: { value: "Lumina Studio" }
+        })
+        fireEvent.change(
+          studio.container.querySelector('textarea[placeholder*="key benefits"]')!,
+          { target: { value: "High-fidelity acoustic wireless ANC headphones." } }
+        )
+        fireEvent.click(
+          studio.getByRole("button", { name: /Continue to Copy Generation/i })
+        )
+        await act(async () => {
+          fireEvent.click(
+            studio.getByRole("button", { name: /Generate Ad Copy with Cloudflare AI/i })
+          )
+        })
+        fireEvent.click(
+          studio.getByRole("button", { name: /Continue to Background Generation/i })
+        )
+        await act(async () => {
+          fireEvent.click(
+            studio.getByRole("button", { name: /Generate Background with Stability AI/i })
+          )
+        })
+
+        // Simulate scrolled Step 3 position before advancing into Step 4
+        scrollContainer.scrollTop = 420
+        fireEvent.click(
+          studio.getByRole("button", { name: /Continue to Composition & Export/i })
+        )
+        expect(scrollContainer.scrollTop).toBe(0)
+
+        // Intra-Step-4 edits must preserve user scroll position
+        scrollContainer.scrollTop = 640
+        fireEvent.change(studio.getByLabelText(/Headline/i), {
+          target: { value: "Preserve My Scroll Position" }
+        })
+        expect(scrollContainer.scrollTop).toBe(640)
+      } finally {
+        global.fetch = originalFetch
+      }
+    })
+
+    it("Phase 5.4 — prevents stale post-reset downloads and immediately revokes pending export Blob URLs on reset() and unmount", async () => {
+      jest.useFakeTimers()
+      const createUrlMock = jest.fn(() => "blob:http://localhost/phase54-ad")
+      const revokeUrlMock = jest.fn()
+      const originalCreateUrl = URL.createObjectURL
+      const originalRevokeUrl = URL.revokeObjectURL
+      URL.createObjectURL = createUrlMock
+      URL.revokeObjectURL = revokeUrlMock
+      const clickSpy = jest
+        .spyOn(HTMLAnchorElement.prototype, "click")
+        .mockImplementation(() => {})
+
+      try {
+        let resolvePendingRender!: (value: any) => void
+        mockRenderAdComposition.mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolvePendingRender = resolve
+            })
+        )
+
+        const { result, unmount } = renderHook(() =>
+          useAdStudio({
+            currentStep: 4,
+            config: {
+              ...initialStudioConfig,
+              productName: "Phase54 Reset Test",
+              productDescription: "Studio reference monitor speaker."
+            },
+            generatedCopy: mockCopy,
+            editableCopy: { ...mockCopy },
+            generatedBackgrounds: [
+              {
+                id: "bg-reset",
+                providerUsed: "cloudflare",
+                modelUsed: "@cf/black-forest-labs/flux-2-klein-9b",
+                promptUsed: mockCopy.backgroundPrompt,
+                negativePromptUsed: "",
+                formatUsed: "square",
+                width: 1080,
+                height: 1080,
+                aspectRatio: "1:1",
+                stabilityAspectRatio: "1:1",
+                generatedAt: "2026-12-01T08:00:00.000Z",
+                visual: {
+                  base64: sampleDataUrl.split(",")[1],
+                  format: "png",
+                  dataUrl: sampleDataUrl,
+                  aspectRatio: "1:1",
+                  finishReason: "SUCCESS"
+                }
+              }
+            ],
+            selectedBackgroundId: "bg-reset"
+          })
+        )
+
+        // Start export, then call reset() before renderAdComposition resolves
+        let pendingExport!: Promise<boolean>
+        act(() => {
+          pendingExport = result.current.handleExportAd()
+        })
+        expect(result.current.isExporting).toBe(true)
+
+        act(() => {
+          result.current.reset()
+        })
+        expect(result.current.currentStep).toBe(1)
+        expect(result.current.isExporting).toBe(false)
+
+        await act(async () => {
+          resolvePendingRender({
+            blob: new Blob(["late-bytes"], { type: "image/png" }),
+            dimensions: { width: 1080, height: 1080 },
+            format: "square",
+            mimeType: "image/png",
+            renderedAt: "2026-12-01T08:05:00.000Z"
+          })
+          const ok = await pendingExport
+          expect(ok).toBe(false)
+        })
+
+        // Stale render must not allocate object URLs, trigger download, or overwrite reset state
+        expect(createUrlMock).not.toHaveBeenCalled()
+        expect(clickSpy).not.toHaveBeenCalled()
+        expect(result.current.lastExportResult).toBeNull()
+
+        // Completed export schedules a 1000ms revoke timer; unmount revokes it cleanly without double-revoke
+        mockRenderAdComposition.mockResolvedValueOnce({
+          blob: new Blob(["fresh-bytes"], { type: "image/png" }),
+          dimensions: { width: 1080, height: 1080 },
+          format: "square",
+          mimeType: "image/png",
+          renderedAt: "2026-12-01T08:06:00.000Z"
+        })
+
+        const hook2 = renderHook(() =>
+          useAdStudio({
+            currentStep: 4,
+            config: {
+              ...initialStudioConfig,
+              productName: "Phase54 Cleanup",
+              productDescription: "Studio reference monitor speaker."
+            },
+            generatedCopy: mockCopy,
+            editableCopy: { ...mockCopy },
+            generatedBackgrounds: [
+              {
+                id: "bg-cleanup",
+                providerUsed: "cloudflare",
+                modelUsed: "@cf/black-forest-labs/flux-2-klein-9b",
+                promptUsed: mockCopy.backgroundPrompt,
+                negativePromptUsed: "",
+                formatUsed: "square",
+                width: 1080,
+                height: 1080,
+                aspectRatio: "1:1",
+                stabilityAspectRatio: "1:1",
+                generatedAt: "2026-12-01T08:00:00.000Z",
+                visual: {
+                  base64: sampleDataUrl.split(",")[1],
+                  format: "png",
+                  dataUrl: sampleDataUrl,
+                  aspectRatio: "1:1",
+                  finishReason: "SUCCESS"
+                }
+              }
+            ],
+            selectedBackgroundId: "bg-cleanup"
+          })
+        )
+
+        await act(async () => {
+          const ok = await hook2.result.current.handleExportAd()
+          expect(ok).toBe(true)
+        })
+        expect(createUrlMock).toHaveBeenCalledTimes(1)
+        expect(revokeUrlMock).not.toHaveBeenCalled()
+
+        // Calling reset() before the 1000ms timer fires flushes & revokes immediately
+        act(() => {
+          hook2.result.current.reset()
+        })
+        expect(revokeUrlMock).toHaveBeenCalledTimes(1)
+        expect(revokeUrlMock).toHaveBeenCalledWith(
+          "blob:http://localhost/phase54-ad"
+        )
+
+        act(() => {
+          jest.advanceTimersByTime(1500)
+        })
+        // Timer was cancelled cleanly, so revokeObjectURL is NOT called a second time
+        expect(revokeUrlMock).toHaveBeenCalledTimes(1)
+
+        // Verify unmount also flushes any un-revoked pending export URLs
+        unmount()
+        hook2.unmount()
+
+        const hook3 = renderHook(() =>
+          useAdStudio({
+            currentStep: 4,
+            config: {
+              ...initialStudioConfig,
+              productName: "Phase54 Unmount",
+              productDescription: "Studio reference monitor speaker."
+            },
+            generatedCopy: mockCopy,
+            editableCopy: { ...mockCopy },
+            generatedBackgrounds: [
+              {
+                id: "bg-unmount",
+                providerUsed: "cloudflare",
+                modelUsed: "@cf/black-forest-labs/flux-2-klein-9b",
+                promptUsed: mockCopy.backgroundPrompt,
+                negativePromptUsed: "",
+                formatUsed: "square",
+                width: 1080,
+                height: 1080,
+                aspectRatio: "1:1",
+                stabilityAspectRatio: "1:1",
+                generatedAt: "2026-12-01T08:00:00.000Z",
+                visual: {
+                  base64: sampleDataUrl.split(",")[1],
+                  format: "png",
+                  dataUrl: sampleDataUrl,
+                  aspectRatio: "1:1",
+                  finishReason: "SUCCESS"
+                }
+              }
+            ],
+            selectedBackgroundId: "bg-unmount"
+          })
+        )
+        mockRenderAdComposition.mockResolvedValueOnce({
+          blob: new Blob(["unmount-bytes"], { type: "image/png" }),
+          dimensions: { width: 1080, height: 1080 },
+          format: "square",
+          mimeType: "image/png",
+          renderedAt: "2026-12-01T08:07:00.000Z"
+        })
+        await act(async () => {
+          const ok = await hook3.result.current.handleExportAd()
+          expect(ok).toBe(true)
+        })
+        expect(revokeUrlMock).toHaveBeenCalledTimes(1)
+        hook3.unmount()
+        expect(revokeUrlMock).toHaveBeenCalledTimes(2)
+      } finally {
+        clickSpy.mockRestore()
+        URL.createObjectURL = originalCreateUrl
+        URL.revokeObjectURL = originalRevokeUrl
+        jest.useRealTimers()
+      }
+    })
+
+    it("Phase 5.4 — disables Step 4 footer Export and Export All buttons during active copy generation or invalid variations", () => {
+      const cfg = {
+        ...initialStudioConfig,
+        productName: "Lumina",
+        price: "$199",
+        offer: "20% OFF"
+      }
+      const bgItem = {
+        id: "bg-footer",
+        providerUsed: "cloudflare" as const,
+        modelUsed: "@cf/black-forest-labs/flux-2-klein-9b" as const,
+        promptUsed: mockCopy.backgroundPrompt,
+        negativePromptUsed: "",
+        formatUsed: "square" as const,
+        width: 1080,
+        height: 1080,
+        aspectRatio: "1:1",
+        stabilityAspectRatio: "1:1",
+        generatedAt: "2026-12-01T08:00:00.000Z",
+        visual: {
+          base64: sampleDataUrl.split(",")[1],
+          format: "png" as const,
+          dataUrl: sampleDataUrl,
+          aspectRatio: "1:1",
+          finishReason: "SUCCESS"
+        }
+      }
+      const built = buildAdCompositionInput({
+        config: cfg,
+        editableCopy: { ...mockCopy },
+        badgeText: "$199 • 20% OFF",
+        productImage: initialAsset,
+        logoImage: initialAsset,
+        selectedBackground: bgItem,
+        styling: resolveInitialCompositionStyling(mockCopy)
+      })
+
+      const twoVariations = [
+        {
+          id: "var-1",
+          name: "Var 1",
+          preset: "minimal" as const,
+          headline: mockCopy.headline,
+          primaryText: mockCopy.primaryText,
+          description: mockCopy.description,
+          callToAction: mockCopy.callToAction,
+          badgeText: "$199",
+          badgeCustomized: false,
+          backgroundId: "bg-footer",
+          styling: resolveInitialCompositionStyling(mockCopy),
+          initialSnapshot: {
+            headline: mockCopy.headline,
+            primaryText: mockCopy.primaryText,
+            description: mockCopy.description,
+            callToAction: mockCopy.callToAction,
+            badgeText: "$199",
+            badgeCustomized: false,
+            backgroundId: "bg-footer",
+            styling: resolveInitialCompositionStyling(mockCopy)
+          },
+          lastExportResult: null
+        },
+        {
+          id: "var-2",
+          name: "Var 2",
+          preset: "bold" as const,
+          headline: mockCopy.headline,
+          primaryText: mockCopy.primaryText,
+          description: mockCopy.description,
+          callToAction: mockCopy.callToAction,
+          badgeText: "$199",
+          badgeCustomized: false,
+          backgroundId: "bg-footer",
+          styling: resolveInitialCompositionStyling(mockCopy),
+          initialSnapshot: {
+            headline: mockCopy.headline,
+            primaryText: mockCopy.primaryText,
+            description: mockCopy.description,
+            callToAction: mockCopy.callToAction,
+            badgeText: "$199",
+            badgeCustomized: false,
+            backgroundId: "bg-footer",
+            styling: resolveInitialCompositionStyling(mockCopy)
+          },
+          lastExportResult: null
+        }
+      ]
+
+      const { getAllByRole, getByRole, rerender } = render(
+        React.createElement(AdStudioComposeStep, {
+          config: cfg,
+          generatedCopy: mockCopy,
+          editableCopy: { ...mockCopy },
+          editableBadgeText: "$199 • 20% OFF",
+          productImage: initialAsset,
+          logoImage: initialAsset,
+          compositionStyling: resolveInitialCompositionStyling(mockCopy),
+          compositionInput: built.input,
+          compositionInputError: null,
+          exportFormat: "png",
+          exportQuality: 0.92,
+          isExporting: false,
+          isGeneratingCopy: true,
+          exportError: null,
+          lastExportResult: null,
+          showInlinePreview: false,
+          variations: twoVariations,
+          activeVariationId: "var-1",
+          generatedBackgrounds: [bgItem],
+          selectedBackground: bgItem,
+          onCopyFieldChange: jest.fn(),
+          onEditableBadgeTextChange: jest.fn(),
+          onStyleChange: jest.fn(),
+          onStylePatch: jest.fn(),
+          onRestoreCopyFromGenerated: jest.fn(),
+          onResetCompositionStyling: jest.fn(),
+          onExportFormatChange: jest.fn(),
+          onExportQualityChange: jest.fn(),
+          onExportAd: jest.fn(),
+          onExportAllVariations: jest.fn(),
+          onPrevStep: jest.fn()
+        })
+      )
+
+      const exportAllButtons = getAllByRole("button", { name: /Export All/i }) as HTMLButtonElement[]
+      expect(exportAllButtons.every(btn => btn.disabled)).toBe(true)
+      const mainExportBtn = getByRole("button", {
+        name: /Export & Download Advertisement/i
+      }) as HTMLButtonElement
+      expect(mainExportBtn.disabled).toBe(true)
+
+      rerender(
+        React.createElement(AdStudioComposeStep, {
+          config: cfg,
+          generatedCopy: mockCopy,
+          editableCopy: { ...mockCopy, headline: "" },
+          editableBadgeText: "$199 • 20% OFF",
+          productImage: initialAsset,
+          logoImage: initialAsset,
+          compositionStyling: resolveInitialCompositionStyling(mockCopy),
+          compositionInput: null,
+          compositionInputError: "Headline is required.",
+          exportFormat: "png",
+          exportQuality: 0.92,
+          isExporting: false,
+          isGeneratingCopy: false,
+          exportError: null,
+          lastExportResult: null,
+          showInlinePreview: false,
+          variations: twoVariations.map(v => ({ ...v, headline: "" })),
+          activeVariationId: "var-1",
+          generatedBackgrounds: [bgItem],
+          selectedBackground: bgItem,
+          onCopyFieldChange: jest.fn(),
+          onEditableBadgeTextChange: jest.fn(),
+          onStyleChange: jest.fn(),
+          onStylePatch: jest.fn(),
+          onRestoreCopyFromGenerated: jest.fn(),
+          onResetCompositionStyling: jest.fn(),
+          onExportFormatChange: jest.fn(),
+          onExportQualityChange: jest.fn(),
+          onExportAd: jest.fn(),
+          onExportAllVariations: jest.fn(),
+          onPrevStep: jest.fn()
+        })
+      )
+
+      expect(
+        (
+          getAllByRole("button", { name: /Export All/i }) as HTMLButtonElement[]
+        ).every(btn => btn.disabled)
+      ).toBe(true)
+      expect(
+        (
+          getByRole("button", {
+            name: /Export & Download Advertisement/i
+          }) as HTMLButtonElement
+        ).disabled
+      ).toBe(true)
+    })
   })
 })
