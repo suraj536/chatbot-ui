@@ -48,18 +48,37 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
       return
     }
 
+    const cleanSrc = typeof src === "string" ? src.trim() : ""
+    if (!cleanSrc) {
+      reject(new AdCompositionError("Failed to load image asset: image source is empty"))
+      return
+    }
+
     const img = new Image()
     img.crossOrigin = "anonymous"
 
+    const cleanup = () => {
+      img.onload = null
+      img.onerror = null
+    }
+
     img.onload = () => {
+      cleanup()
+      const loadedWidth = img.naturalWidth || img.width || 0
+      const loadedHeight = img.naturalHeight || img.height || 0
+      if (loadedWidth <= 0 || loadedHeight <= 0) {
+        reject(new AdCompositionError("Failed to load image asset: decoded image has invalid dimensions"))
+        return
+      }
       resolve(img)
     }
 
     img.onerror = () => {
+      cleanup()
       reject(new AdCompositionError("Failed to load image asset: invalid or unreachable image source"))
     }
 
-    img.src = src
+    img.src = cleanSrc
   })
 }
 
@@ -901,46 +920,98 @@ export async function renderAdComposition(
       ? "image/jpeg"
       : "image/png"
 
-  const quality = input.quality ?? 0.92
+  const rawQuality = input.quality
+  const quality =
+    typeof rawQuality === "number" && Number.isFinite(rawQuality)
+      ? Math.min(1, Math.max(0.1, rawQuality))
+      : 0.92
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    if (typeof canvas.toBlob === "function") {
-      canvas.toBlob(
-        b => {
-          if (b) {
-            resolve(b)
-          } else {
-            reject(new AdCompositionError("Failed to generate image blob from canvas"))
-          }
-        },
-        mimeType,
-        quality
-      )
-    } else if (typeof canvas.toDataURL === "function") {
-      try {
-        const dataUrl = canvas.toDataURL(mimeType, quality)
-        const parts = dataUrl.split(",")
-        const byteString = atob(parts[1])
-        const mime = parts[0].split(":")[1].split(";")[0]
-        const ab = new ArrayBuffer(byteString.length)
-        const ia = new Uint8Array(ab)
-        for (let i = 0; i < byteString.length; i++) {
-          ia[i] = byteString.charCodeAt(i)
-        }
-        resolve(new Blob([ab], { type: mime }))
-      } catch (err) {
-        reject(new AdCompositionError(`Canvas export fallback failed: ${String(err)}`))
-      }
-    } else {
-      reject(new AdCompositionError("Canvas does not support toBlob or toDataURL"))
+  try {
+    if (canvas.width <= 0 || canvas.height <= 0) {
+      throw new AdCompositionError("Canvas dimensions must be positive before export.")
     }
-  })
 
-  return {
-    blob,
-    dimensions: layout.dimensions,
-    format: layout.format,
-    mimeType,
-    renderedAt: new Date().toISOString()
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      if (typeof canvas.toBlob === "function") {
+        try {
+          canvas.toBlob(
+            b => {
+              if (b && b.size > 0) {
+                resolve(b)
+              } else {
+                reject(
+                  new AdCompositionError(
+                    "Failed to generate valid image blob from canvas"
+                  )
+                )
+              }
+            },
+            mimeType,
+            quality
+          )
+        } catch (err) {
+          reject(
+            new AdCompositionError(
+              `Canvas toBlob export failed: ${err instanceof Error ? err.message : String(err)}`
+            )
+          )
+        }
+      } else if (typeof canvas.toDataURL === "function") {
+        try {
+          const dataUrl = canvas.toDataURL(mimeType, quality)
+          if (typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) {
+            reject(
+              new AdCompositionError("Canvas fallback failed to produce a data URL.")
+            )
+            return
+          }
+          const parts = dataUrl.split(",")
+          const header = parts[0] || ""
+          const payload = parts[1] || ""
+          if (!payload || !header.includes(";base64")) {
+            reject(
+              new AdCompositionError(
+                "Canvas export fallback produced an invalid or empty image payload."
+              )
+            )
+            return
+          }
+          const mimeMatch = header.match(/^data:([^;]+);base64/i)
+          const mime = mimeMatch?.[1] || mimeType
+          const byteString = atob(payload)
+          const ab = new ArrayBuffer(byteString.length)
+          const ia = new Uint8Array(ab)
+          for (let i = 0; i < byteString.length; i++) {
+            ia[i] = byteString.charCodeAt(i)
+          }
+          const fallbackBlob = new Blob([ab], { type: mime })
+          if (fallbackBlob.size <= 0) {
+            reject(
+              new AdCompositionError("Canvas fallback generated an empty image blob.")
+            )
+            return
+          }
+          resolve(fallbackBlob)
+        } catch (err) {
+          reject(new AdCompositionError(`Canvas export fallback failed: ${String(err)}`))
+        }
+      } else {
+        reject(new AdCompositionError("Canvas does not support toBlob or toDataURL"))
+      }
+    })
+
+    return {
+      blob,
+      dimensions: layout.dimensions,
+      format: layout.format,
+      mimeType,
+      renderedAt: new Date().toISOString()
+    }
+  } finally {
+    // Release offscreen bitmap buffer cleanly when caller did not supply a live preview canvas
+    if (!customCanvas) {
+      canvas.width = 0
+      canvas.height = 0
+    }
   }
 }

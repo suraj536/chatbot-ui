@@ -458,7 +458,8 @@ export function buildAdExportFileName(
   format: AdFormatName,
   dimensions: { width: number; height: number },
   outputFormat: AdExportFormat,
-  variationName?: string
+  variationName?: string,
+  fallbackVariationSlug?: string
 ): string {
   const toSlug = (text: string, maxLen: number) =>
     text
@@ -468,11 +469,46 @@ export function buildAdExportFileName(
       .slice(0, maxLen)
 
   const productSlug = toSlug(productName || "adcraft-creative", 48) || "adcraft-creative"
-  const variationSlug = variationName ? toSlug(variationName, 32) : ""
+  let variationSlug = variationName ? toSlug(variationName, 32) : ""
+  if (variationName !== undefined && variationName.trim() !== "" && !variationSlug) {
+    variationSlug =
+      (fallbackVariationSlug ? toSlug(fallbackVariationSlug, 32) : "") ||
+      "variation"
+  }
   const ext = outputFormat === "jpeg" ? "jpg" : outputFormat
   return variationSlug
     ? `${productSlug}-${variationSlug}-${format}-${dimensions.width}x${dimensions.height}.${ext}`
     : `${productSlug}-${format}-${dimensions.width}x${dimensions.height}.${ext}`
+}
+
+/**
+ * Ensures unique filenames across multi-variation single and batch exports
+ * when multiple variations share identical names or colliding slug prefixes.
+ */
+export function deduplicateExportFileName(
+  fileName: string,
+  usedNames: Set<string>
+): string {
+  const normalizedBase = fileName.toLowerCase()
+  if (!usedNames.has(normalizedBase)) {
+    usedNames.add(normalizedBase)
+    return fileName
+  }
+
+  const dotIdx = fileName.lastIndexOf(".")
+  const stem = dotIdx > 0 ? fileName.slice(0, dotIdx) : fileName
+  const ext = dotIdx > 0 ? fileName.slice(dotIdx) : ""
+
+  let suffix = 2
+  while (true) {
+    const candidate = `${stem}-${suffix}${ext}`
+    const normalizedCandidate = candidate.toLowerCase()
+    if (!usedNames.has(normalizedCandidate)) {
+      usedNames.add(normalizedCandidate)
+      return candidate
+    }
+    suffix++
+  }
 }
 
 export function resolveVariationBadgeText(
@@ -494,6 +530,69 @@ export function resolveVariationBackground(
     if (matched) return matched
   }
   return selectedBackground
+}
+
+/**
+ * Builds and validates canvas composition input for a single variation,
+ * resolving its variation-specific or shared background and badge text.
+ */
+export function buildVariationCompositionInput(params: {
+  variation: AdVariation
+  config: AdStudioConfig
+  backgroundPrompt?: string
+  productImage: AdStudioAsset
+  logoImage: AdStudioAsset
+  generatedBackgrounds: GeneratedBackgroundItem[]
+  selectedBackground: GeneratedBackgroundItem | null
+  outputFormat: AdExportFormat
+  quality: number
+}): { input: AdCompositionInput | null; error: string | null } {
+  const bgItem = resolveVariationBackground(
+    params.variation,
+    params.generatedBackgrounds,
+    params.selectedBackground
+  )
+  return buildAdCompositionInput({
+    config: params.config,
+    editableCopy: {
+      headline: params.variation.headline,
+      primaryText: params.variation.primaryText,
+      description: params.variation.description,
+      callToAction: params.variation.callToAction,
+      backgroundPrompt: params.backgroundPrompt ?? ""
+    },
+    badgeText: resolveVariationBadgeText(params.variation, params.config),
+    productImage: params.productImage,
+    logoImage: params.logoImage,
+    selectedBackground: bgItem,
+    styling: params.variation.styling,
+    outputFormat: params.outputFormat,
+    quality: params.quality
+  })
+}
+
+/**
+ * Returns true if at least one variation in the list currently yields a valid
+ * exportable composition input.
+ */
+export function hasAnyExportableVariation(params: {
+  variations: AdVariation[]
+  config: AdStudioConfig
+  backgroundPrompt?: string
+  productImage: AdStudioAsset
+  logoImage: AdStudioAsset
+  generatedBackgrounds: GeneratedBackgroundItem[]
+  selectedBackground: GeneratedBackgroundItem | null
+  outputFormat: AdExportFormat
+  quality: number
+}): boolean {
+  return params.variations.some(
+    variation =>
+      buildVariationCompositionInput({
+        ...params,
+        variation
+      }).input !== null
+  )
 }
 
 export const VARIATION_PRESET_LABELS: Record<AdVariationPresetKey, string> = {

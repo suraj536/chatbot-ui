@@ -1,6 +1,6 @@
 "use client"
 
-import React, { FC, useRef } from "react"
+import React, { FC, useMemo, useRef } from "react"
 import {
   AD_FORMATS,
   AdCompositionInput,
@@ -30,7 +30,8 @@ import {
   findMatchingProductPreset,
   getCompositionContrastWarning,
   getProductIntegrationHint,
-  getProductIntegrationPresetPatch
+  getProductIntegrationPresetPatch,
+  hasAnyExportableVariation
 } from "@/lib/adcraft/composition-helpers"
 import { AdCanvasPreview } from "./ad-canvas-preview"
 import { AdVariationManager } from "./ad-variation-manager"
@@ -265,6 +266,33 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   const showBadge = compositionStyling.showBadge !== false
   const showProduct = compositionStyling.showProduct !== false
   const showLogo = compositionStyling.showLogo !== false
+  const hasExportableVariation = useMemo(() => {
+    if (variations && variations.length > 0) {
+      return hasAnyExportableVariation({
+        variations,
+        config,
+        backgroundPrompt: editableCopy.backgroundPrompt,
+        productImage,
+        logoImage,
+        generatedBackgrounds,
+        selectedBackground,
+        outputFormat: exportFormat,
+        quality: exportQuality
+      })
+    }
+    return !compositionInputError
+  }, [
+    compositionInputError,
+    config,
+    editableCopy.backgroundPrompt,
+    exportFormat,
+    exportQuality,
+    generatedBackgrounds,
+    logoImage,
+    productImage,
+    selectedBackground,
+    variations
+  ])
 
   return (
     <div className="space-y-5">

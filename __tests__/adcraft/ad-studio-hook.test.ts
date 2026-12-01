@@ -2006,6 +2006,93 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(result.current.editableCopy.headline).toBe("Fresh Copy From Request B")
       expect(result.current.copyGenerationError).toBeNull()
     })
+
+    it("Phase 5.4 — aborts active copy & visual AbortControllers, clears pending timers, and resets variationSeqRef synchronously on reset()", async () => {
+      jest.useFakeTimers()
+      const clearTimeoutSpy = jest.spyOn(global, "clearTimeout")
+      const originalFetch = global.fetch
+      const signals: AbortSignal[] = []
+
+      global.fetch = jest.fn((_url: any, init?: any) => {
+        if (init?.signal) {
+          signals.push(init.signal)
+        }
+        return new Promise(() => {})
+      }) as any
+
+      try {
+        const { result } = renderHook(() => useAdStudio())
+
+        act(() => {
+          result.current.handleConfigChange("productName", "Nova Earbuds")
+          result.current.handleConfigChange(
+            "productDescription",
+            "Minimalist spatial audio wireless earbuds built for clarity."
+          )
+        })
+
+        act(() => {
+          void result.current.handleGenerateCopy("ws-reset")
+        })
+        expect(result.current.isGeneratingCopy).toBe(true)
+        expect(signals).toHaveLength(1)
+        expect(signals[0].aborted).toBe(false)
+
+        const clearsBeforeCopyReset = clearTimeoutSpy.mock.calls.length
+        act(() => {
+          result.current.reset()
+        })
+
+        expect(signals[0].aborted).toBe(true)
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+          clearsBeforeCopyReset
+        )
+        expect(result.current.isGeneratingCopy).toBe(false)
+
+        // Start a visual generation request + mutate variations, then call reset() again
+        act(() => {
+          result.current.handleCopyFieldChange(
+            "backgroundPrompt",
+            "Minimalist sunlit slate studio pedestal with clean open space"
+          )
+          result.current.handleGeneratePresetVariations()
+          result.current.handleAddVariation("duplicate")
+        })
+        expect(result.current.variations.length).toBe(5)
+
+        act(() => {
+          void result.current.handleGenerateVisual("ws-reset")
+        })
+        expect(result.current.isGeneratingVisual).toBe(true)
+        expect(signals).toHaveLength(2)
+        expect(signals[1].aborted).toBe(false)
+
+        const clearsBeforeVisualReset = clearTimeoutSpy.mock.calls.length
+        act(() => {
+          result.current.reset()
+        })
+
+        expect(signals[1].aborted).toBe(true)
+        expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(
+          clearsBeforeVisualReset
+        )
+        expect(result.current.isGeneratingVisual).toBe(false)
+        expect(result.current.variations).toHaveLength(1)
+        expect(result.current.activeVariationId).toBe("var-1")
+
+        // Synchronous ref alignment: adding a variation right after reset creates var-2 cleanly
+        let newVarId: string | null = null
+        act(() => {
+          newVarId = result.current.handleAddVariation("duplicate")
+        })
+        expect(newVarId).toBe("var-2")
+        expect(result.current.variations).toHaveLength(2)
+      } finally {
+        clearTimeoutSpy.mockRestore()
+        global.fetch = originalFetch
+        jest.useRealTimers()
+      }
+    })
   })
 
   describe("Step 2 Copy Field Editing & Alternatives Selection", () => {

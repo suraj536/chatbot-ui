@@ -62,7 +62,9 @@ import {
   buildAdCompositionInput,
   buildAdExportFileName,
   buildFourPresetVariations,
+  buildVariationCompositionInput,
   createAdVariation,
+  deduplicateExportFileName,
   deriveBadgeTextFromConfig,
   resolveInitialCompositionStyling,
   resolveVariationBackground,
@@ -806,14 +808,48 @@ export function useAdStudio(
   const visualTimeoutIdRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const exportSeqRef = useRef<number>(0)
   const isExportingRef = useRef<boolean>(false)
-  const pendingRevokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(
-    new Set()
-  )
+  const pendingRevokeTimersRef = useRef<
+    Map<ReturnType<typeof setTimeout>, () => void>
+  >(new Map())
   const isMountedRef = useRef<boolean>(true)
+
+  const clearPendingCopyRequest = useCallback(() => {
+    if (copyTimeoutIdRef.current !== null) {
+      clearTimeout(copyTimeoutIdRef.current)
+      copyTimeoutIdRef.current = null
+    }
+    if (copyAbortControllerRef.current) {
+      copyAbortControllerRef.current.abort()
+      copyAbortControllerRef.current = null
+    }
+  }, [])
+
+  const clearPendingVisualRequest = useCallback(() => {
+    if (visualTimeoutIdRef.current !== null) {
+      clearTimeout(visualTimeoutIdRef.current)
+      visualTimeoutIdRef.current = null
+    }
+    if (visualAbortControllerRef.current) {
+      visualAbortControllerRef.current.abort()
+      visualAbortControllerRef.current = null
+    }
+  }, [])
+
+  const flushPendingRevokeTimers = useCallback(() => {
+    const timers = pendingRevokeTimersRef.current
+    timers.forEach((revokeFn, timerId) => {
+      clearTimeout(timerId)
+      try {
+        revokeFn()
+      } catch {
+        // Ignore revocation errors during cleanup
+      }
+    })
+    timers.clear()
+  }, [])
 
   useEffect(() => {
     isMountedRef.current = true
-    const revokeTimers = pendingRevokeTimersRef.current
     return () => {
       isMountedRef.current = false
       productSelectionSeqRef.current++
@@ -824,26 +860,15 @@ export function useAdStudio(
       isGeneratingCopyRef.current = false
       isGeneratingVisualRef.current = false
       isExportingRef.current = false
-      if (copyTimeoutIdRef.current !== null) {
-        clearTimeout(copyTimeoutIdRef.current)
-        copyTimeoutIdRef.current = null
-      }
-      if (copyAbortControllerRef.current) {
-        copyAbortControllerRef.current.abort()
-        copyAbortControllerRef.current = null
-      }
-      if (visualTimeoutIdRef.current !== null) {
-        clearTimeout(visualTimeoutIdRef.current)
-        visualTimeoutIdRef.current = null
-      }
-      if (visualAbortControllerRef.current) {
-        visualAbortControllerRef.current.abort()
-        visualAbortControllerRef.current = null
-      }
-      revokeTimers.forEach(timerId => clearTimeout(timerId))
-      revokeTimers.clear()
+      clearPendingCopyRequest()
+      clearPendingVisualRequest()
+      flushPendingRevokeTimers()
     }
-  }, [])
+  }, [
+    clearPendingCopyRequest,
+    clearPendingVisualRequest,
+    flushPendingRevokeTimers
+  ])
 
   // Derived Step 3 selection & staleness states
   const selectedBackground =
@@ -1422,17 +1447,19 @@ export function useAdStudio(
           ? resolveInitialCompositionStyling(copy)
           : variationsRef.current.find(v => v.id === activeVariationIdRef.current)
               ?.styling || resolveInitialCompositionStyling(copy)
-        setVariations([
-          createAdVariation({
-            id: "var-1",
-            name: "Variation 1 — Primary",
-            preset: "custom",
-            config,
-            generatedCopy: copy,
-            baseEditableCopy: copy,
-            overrideStyling: nextStyling
-          })
-        ])
+        const initialVariation = createAdVariation({
+          id: "var-1",
+          name: "Variation 1 — Primary",
+          preset: "custom",
+          config,
+          generatedCopy: copy,
+          baseEditableCopy: copy,
+          overrideStyling: nextStyling
+        })
+        variationSeqRef.current = 1
+        variationsRef.current = [initialVariation]
+        activeVariationIdRef.current = "var-1"
+        setVariations([initialVariation])
         setActiveVariationId("var-1")
         setLastBatchExportSummary(null)
         setIsCopyStale(false)
@@ -2300,30 +2327,21 @@ export function useAdStudio(
   const exportSingleVariation = useCallback(
     async (
       targetVariation: AdVariation,
-      useVariationSlug: boolean
+      useVariationSlug: boolean,
+      callerSeq: number,
+      usedFileNames?: Set<string>
     ): Promise<
       | { success: true; result: LastExportResult }
-      | { success: false; error: string }
+      | { success: false; error: string; cancelled?: boolean }
     > => {
-      const bgItem = resolveVariationBackground(
-        targetVariation,
-        generatedBackgrounds,
-        selectedBackground
-      )
-      const built = buildAdCompositionInput({
+      const built = buildVariationCompositionInput({
+        variation: targetVariation,
         config,
-        editableCopy: {
-          headline: targetVariation.headline,
-          primaryText: targetVariation.primaryText,
-          description: targetVariation.description,
-          callToAction: targetVariation.callToAction,
-          backgroundPrompt
-        },
-        badgeText: resolveVariationBadgeText(targetVariation, config),
+        backgroundPrompt,
         productImage,
         logoImage,
-        selectedBackground: bgItem,
-        styling: targetVariation.styling,
+        generatedBackgrounds,
+        selectedBackground,
         outputFormat: exportFormat,
         quality: exportQuality
       })
@@ -2338,13 +2356,32 @@ export function useAdStudio(
       let objectUrl: string | null = null
       try {
         const output = await renderAdComposition(built.input)
-        const fileName = buildAdExportFileName(
+        if (callerSeq !== exportSeqRef.current || !isMountedRef.current) {
+          return {
+            success: false,
+            error: "Export was cancelled.",
+            cancelled: true
+          }
+        }
+        if (!output?.blob || output.blob.size <= 0) {
+          return {
+            success: false,
+            error:
+              "Rendered advertisement produced an empty file. Please try again."
+          }
+        }
+
+        const rawFileName = buildAdExportFileName(
           config.productName,
           output.format,
           output.dimensions,
           exportFormat,
-          useVariationSlug ? targetVariation.name : undefined
+          useVariationSlug ? targetVariation.name : undefined,
+          useVariationSlug ? targetVariation.id : undefined
         )
+        const fileName = usedFileNames
+          ? deduplicateExportFileName(rawFileName, usedFileNames)
+          : rawFileName
 
         if (
           typeof document !== "undefined" &&
@@ -2357,8 +2394,13 @@ export function useAdStudio(
           anchor.download = fileName
           anchor.style.display = "none"
           document.body.appendChild(anchor)
-          anchor.click()
-          document.body.removeChild(anchor)
+          try {
+            anchor.click()
+          } finally {
+            if (anchor.parentNode) {
+              anchor.parentNode.removeChild(anchor)
+            }
+          }
         }
 
         const result: LastExportResult = {
@@ -2372,6 +2414,13 @@ export function useAdStudio(
 
         return { success: true, result }
       } catch (err: any) {
+        if (callerSeq !== exportSeqRef.current || !isMountedRef.current) {
+          return {
+            success: false,
+            error: "Export was cancelled.",
+            cancelled: true
+          }
+        }
         const message =
           typeof err?.message === "string" && err.message.trim()
             ? err.message.trim()
@@ -2380,11 +2429,22 @@ export function useAdStudio(
       } finally {
         if (objectUrl && typeof URL.revokeObjectURL === "function") {
           const urlToRevoke = objectUrl
-          const timerId = setTimeout(() => {
-            pendingRevokeTimersRef.current.delete(timerId)
-            URL.revokeObjectURL(urlToRevoke)
-          }, 1000)
-          pendingRevokeTimersRef.current.add(timerId)
+          if (callerSeq !== exportSeqRef.current || !isMountedRef.current) {
+            try {
+              URL.revokeObjectURL(urlToRevoke)
+            } catch {
+              // Ignore revocation errors during cleanup
+            }
+          } else {
+            const revokeFn = () => {
+              URL.revokeObjectURL(urlToRevoke)
+            }
+            const timerId = setTimeout(() => {
+              pendingRevokeTimersRef.current.delete(timerId)
+              revokeFn()
+            }, 1000)
+            pendingRevokeTimersRef.current.set(timerId, revokeFn)
+          }
         }
       }
     },
@@ -2405,16 +2465,47 @@ export function useAdStudio(
       if (isExportingRef.current) {
         return false
       }
+      if (isGeneratingCopyRef.current || isGeneratingVisualRef.current) {
+        setExportError(
+          "Wait for active AI generation to finish before exporting."
+        )
+        return false
+      }
 
       const list = variationsRef.current
       const lookupId =
         typeof targetVariationId === "string" && targetVariationId
           ? targetVariationId
           : activeVariationIdRef.current
-      const targetVariation = list.find(v => v.id === lookupId) || list[0]
+      const targetIndex = list.findIndex(v => v.id === lookupId)
+      const resolvedIndex = targetIndex >= 0 ? targetIndex : 0
+      const targetVariation = list[resolvedIndex]
       if (!targetVariation) {
         setExportError("No advertisement variation selected.")
         return false
+      }
+
+      const usedFileNames = new Set<string>()
+      if (list.length > 1) {
+        const formatDimensions = AD_FORMATS[config.format]
+        for (let i = 0; i < list.length; i++) {
+          const sibling = list[i]
+          if (sibling.id === targetVariation.id) continue
+          if (sibling.lastExportResult?.fileName) {
+            usedFileNames.add(sibling.lastExportResult.fileName.toLowerCase())
+          }
+          if (i < resolvedIndex) {
+            const siblingRawName = buildAdExportFileName(
+              config.productName,
+              config.format,
+              formatDimensions,
+              exportFormat,
+              sibling.name,
+              sibling.id
+            )
+            deduplicateExportFileName(siblingRawName, usedFileNames)
+          }
+        }
       }
 
       const seq = ++exportSeqRef.current
@@ -2425,9 +2516,11 @@ export function useAdStudio(
       try {
         const outcome = await exportSingleVariation(
           targetVariation,
-          list.length > 1
+          list.length > 1,
+          seq,
+          usedFileNames
         )
-        if (seq !== exportSeqRef.current) {
+        if (seq !== exportSeqRef.current || !isMountedRef.current) {
           return false
         }
 
@@ -2447,15 +2540,23 @@ export function useAdStudio(
       } finally {
         if (seq === exportSeqRef.current) {
           isExportingRef.current = false
-          setIsExporting(false)
+          if (isMountedRef.current) {
+            setIsExporting(false)
+          }
         }
       }
     },
-    [exportSingleVariation]
+    [config.format, config.productName, exportFormat, exportSingleVariation]
   )
 
   const handleExportAllVariations = useCallback(async (): Promise<boolean> => {
     if (isExportingRef.current) {
+      return false
+    }
+    if (isGeneratingCopyRef.current || isGeneratingVisualRef.current) {
+      setExportError(
+        "Wait for active AI generation to finish before exporting."
+      )
       return false
     }
 
@@ -2471,14 +2572,20 @@ export function useAdStudio(
 
     const results: BatchExportSummary["results"] = []
     const exportMap = new Map<string, LastExportResult>()
+    const usedFileNames = new Set<string>()
 
     try {
       for (const variation of list) {
-        if (seq !== exportSeqRef.current) {
+        if (seq !== exportSeqRef.current || !isMountedRef.current) {
           return false
         }
-        const outcome = await exportSingleVariation(variation, true)
-        if (seq !== exportSeqRef.current) {
+        const outcome = await exportSingleVariation(
+          variation,
+          true,
+          seq,
+          usedFileNames
+        )
+        if (seq !== exportSeqRef.current || !isMountedRef.current) {
           return false
         }
 
@@ -2498,6 +2605,10 @@ export function useAdStudio(
             error: outcome.error
           })
         }
+      }
+
+      if (seq !== exportSeqRef.current || !isMountedRef.current) {
+        return false
       }
 
       if (exportMap.size > 0) {
@@ -2530,7 +2641,9 @@ export function useAdStudio(
     } finally {
       if (seq === exportSeqRef.current) {
         isExportingRef.current = false
-        setIsExporting(false)
+        if (isMountedRef.current) {
+          setIsExporting(false)
+        }
       }
     }
   }, [exportSingleVariation])
@@ -2839,14 +2952,24 @@ export function useAdStudio(
     isExportingRef.current = false
     isCompositionCustomizedRef.current = false
     generatedCopyRef.current = null
-    if (visualTimeoutIdRef.current !== null) {
-      clearTimeout(visualTimeoutIdRef.current)
-      visualTimeoutIdRef.current = null
-    }
-    if (visualAbortControllerRef.current) {
-      visualAbortControllerRef.current.abort()
-      visualAbortControllerRef.current = null
-    }
+    variationSeqRef.current = 1
+    clearPendingCopyRequest()
+    clearPendingVisualRequest()
+    flushPendingRevokeTimers()
+    const initialVariation = createAdVariation({
+      id: "var-1",
+      name: "Variation 1 — Primary",
+      preset: "custom",
+      config: initialStudioConfig,
+      generatedCopy: null,
+      baseEditableCopy: initialEditableCopy,
+      badgeCustomized: false,
+      backgroundId: null,
+      overrideStyling: DEFAULT_COMPOSITION_STYLING,
+      preserveEmptyCopy: true
+    })
+    variationsRef.current = [initialVariation]
+    activeVariationIdRef.current = "var-1"
     setCurrentStep(1)
     setConfig(initialStudioConfig)
     setProductImage(initialAsset)
@@ -2871,27 +2994,21 @@ export function useAdStudio(
     setVisualGenerationError(null)
     setVisualFieldErrors({})
     setStaleVisualAcknowledged(false)
-    setVariations([
-      createAdVariation({
-        id: "var-1",
-        name: "Variation 1 — Primary",
-        preset: "custom",
-        config: initialStudioConfig,
-        generatedCopy: null,
-        baseEditableCopy: initialEditableCopy,
-        badgeCustomized: false,
-        backgroundId: null,
-        overrideStyling: DEFAULT_COMPOSITION_STYLING,
-        preserveEmptyCopy: true
-      })
-    ])
+    setVariations([initialVariation])
     setActiveVariationId("var-1")
     setExportFormat(DEFAULT_EXPORT_FORMAT)
     setExportQuality(DEFAULT_EXPORT_QUALITY)
     setIsExporting(false)
     setExportError(null)
     setLastBatchExportSummary(null)
-  }, [clearCopyErrorState, resolvedDefaultCopyModel, resolvedDefaultCopyProvider])
+  }, [
+    clearCopyErrorState,
+    clearPendingCopyRequest,
+    clearPendingVisualRequest,
+    flushPendingRevokeTimers,
+    resolvedDefaultCopyModel,
+    resolvedDefaultCopyProvider
+  ])
 
   return {
     currentStep,

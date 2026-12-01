@@ -16,9 +16,9 @@ import {
   GeneratedBackgroundItem
 } from "@/lib/adcraft/use-ad-studio"
 import {
-  buildAdCompositionInput,
+  buildVariationCompositionInput,
+  hasAnyExportableVariation,
   resolveVariationBackground,
-  resolveVariationBadgeText,
   VARIATION_PRESET_DESCRIPTIONS,
   VARIATION_PRESET_LABELS
 } from "@/lib/adcraft/composition-helpers"
@@ -92,6 +92,7 @@ interface VariationComparisonCardProps {
   exportFormat: AdExportFormat
   exportQuality: number
   isExporting: boolean
+  isGeneratingCopy: boolean
   onSelect: (variationId: string) => void
   onRename: (variationId: string, name: string) => boolean
   onDelete: (variationId: string) => boolean
@@ -113,6 +114,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
     exportFormat,
     exportQuality,
     isExporting,
+    isGeneratingCopy,
     onSelect,
     onRename,
     onDelete,
@@ -133,38 +135,26 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
       [generatedBackgrounds, selectedBackground, variation]
     )
 
-    const resolvedBadgeText = useMemo(
-      () => resolveVariationBadgeText(variation, config),
-      [config, variation]
-    )
-
     const compositionResult = useMemo(
       () =>
-        buildAdCompositionInput({
+        buildVariationCompositionInput({
+          variation,
           config,
-          editableCopy: {
-            headline: variation.headline,
-            primaryText: variation.primaryText,
-            description: variation.description,
-            callToAction: variation.callToAction,
-            backgroundPrompt: ""
-          },
-          badgeText: resolvedBadgeText,
           productImage,
           logoImage,
-          selectedBackground: cardBackground,
-          styling: variation.styling,
+          generatedBackgrounds,
+          selectedBackground,
           outputFormat: exportFormat,
           quality: exportQuality
         }),
       [
-        cardBackground,
         config,
         exportFormat,
         exportQuality,
+        generatedBackgrounds,
         logoImage,
         productImage,
-        resolvedBadgeText,
+        selectedBackground,
         variation
       ]
     )
@@ -358,7 +348,11 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isExporting || Boolean(compositionResult.error)}
+                disabled={
+                  isExporting ||
+                  isGeneratingCopy ||
+                  Boolean(compositionResult.error)
+                }
                 onClick={() => onExportVariation(variation.id)}
                 aria-label={`Export ${variation.name}`}
                 className="h-7 gap-1 px-2 text-[11px]"
@@ -432,6 +426,29 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
   const isAtVariationLimit = variations.length >= MAX_AD_VARIATIONS
   const canDelete = variations.length > 1
   const aiRewriteBlockedByTemplate = copyProvider === "template"
+  const hasExportableVariation = useMemo(
+    () =>
+      hasAnyExportableVariation({
+        variations,
+        config,
+        productImage,
+        logoImage,
+        generatedBackgrounds,
+        selectedBackground,
+        outputFormat: exportFormat,
+        quality: exportQuality
+      }),
+    [
+      config,
+      exportFormat,
+      exportQuality,
+      generatedBackgrounds,
+      logoImage,
+      productImage,
+      selectedBackground,
+      variations
+    ]
+  )
 
   return (
     <Card data-testid="ad-variation-manager">
@@ -464,7 +481,9 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={isExporting}
+                disabled={
+                  isExporting || isGeneratingCopy || !hasExportableVariation
+                }
                 onClick={onExportAllVariations}
                 className="h-8 gap-1.5 text-xs"
               >
@@ -617,6 +636,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               exportFormat={exportFormat}
               exportQuality={exportQuality}
               isExporting={isExporting}
+              isGeneratingCopy={isGeneratingCopy}
               onSelect={onSelectVariation}
               onRename={onRenameVariation}
               onDelete={onDeleteVariation}

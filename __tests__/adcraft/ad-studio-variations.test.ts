@@ -862,4 +862,225 @@ describe("Checkpoint 4.2 — Multiple Ad Variations (Hook, Presets, Canvas Compa
     }) as HTMLButtonElement
     expect(rewriteBtn.disabled).toBe(true)
   })
+
+  it("12. Phase 5.4 — Deduplicates colliding, non-ASCII, and long-prefix variation export filenames cleanly across batch and single exports", async () => {
+    const { hook } = await setupStudioThroughStep4()
+
+    act(() => {
+      hook.result.current.handleGeneratePresetVariations()
+    })
+
+    const v1 = hook.result.current.variations[0].id
+    const v2 = hook.result.current.variations[1].id
+    const v3 = hook.result.current.variations[2].id
+    const v4 = hook.result.current.variations[3].id
+
+    act(() => {
+      hook.result.current.handleRenameVariation(v1, "Hero Launch")
+      hook.result.current.handleRenameVariation(v2, "Hero Launch")
+      hook.result.current.handleRenameVariation(v3, "✨")
+      hook.result.current.handleRenameVariation(v4, "🔥")
+    })
+
+    // Single export on colliding second sibling gets deterministic -2 suffix
+    await act(async () => {
+      const ok = await hook.result.current.handleExportAd(v2)
+      expect(ok).toBe(true)
+    })
+    expect(downloadedFilenames[0]).toBe(
+      "aero-reference-one-hero-launch-square-1080x1080-2.png"
+    )
+
+    // Batch export produces 4 distinct filenames even with duplicate & emoji names
+    downloadedFilenames = []
+    await act(async () => {
+      const batchOk = await hook.result.current.handleExportAllVariations()
+      expect(batchOk).toBe(true)
+    })
+
+    expect(downloadedFilenames).toHaveLength(4)
+    expect(new Set(downloadedFilenames).size).toBe(4)
+    expect(downloadedFilenames[0]).toBe(
+      "aero-reference-one-hero-launch-square-1080x1080.png"
+    )
+    expect(downloadedFilenames[1]).toBe(
+      "aero-reference-one-hero-launch-square-1080x1080-2.png"
+    )
+    expect(downloadedFilenames[2]).toContain(`-${v3}-square-1080x1080.png`)
+    expect(downloadedFilenames[3]).toContain(`-${v4}-square-1080x1080.png`)
+  })
+
+  it("13. Phase 5.4 — Rejects empty rendered blobs and blocks exports while AI generation is active", async () => {
+    const { hook, fetchMock } = await setupStudioThroughStep4()
+
+    // Empty 0-byte blob fails cleanly and releases exporting flag
+    mockRenderAdComposition.mockResolvedValueOnce({
+      blob: new Blob([], { type: "image/png" }),
+      mimeType: "image/png",
+      dimensions: { width: 1080, height: 1080 },
+      format: "square",
+      renderedAt: new Date().toISOString()
+    })
+
+    await act(async () => {
+      const ok = await hook.result.current.handleExportAd()
+      expect(ok).toBe(false)
+    })
+    expect(hook.result.current.isExporting).toBe(false)
+    expect(hook.result.current.exportError).toMatch(/empty file/i)
+
+    // Block exports while copy rewrite is actively pending
+    let resolveCopy!: (value: any) => void
+    fetchMock.mockImplementationOnce(
+      () =>
+        new Promise(resolve => {
+          resolveCopy = resolve
+        })
+    )
+
+    let rewritePromise!: Promise<boolean>
+    act(() => {
+      rewritePromise = hook.result.current.handleRegenerateVariationCopyAI()
+    })
+    expect(hook.result.current.isGeneratingCopy).toBe(true)
+
+    await act(async () => {
+      const blocked = await hook.result.current.handleExportAd()
+      expect(blocked).toBe(false)
+    })
+    expect(hook.result.current.exportError).toMatch(/active AI generation/i)
+
+    await act(async () => {
+      resolveCopy({
+        ok: true,
+        status: 200,
+        headers: { get: () => "req-resolve" },
+        json: async () => ({
+          success: true,
+          data: {
+            copy: mockCopy,
+            metadata: {
+              provider: "cloudflare",
+              model: "@cf/meta/llama-3.1-8b-instruct",
+              source: "ai"
+            }
+          }
+        })
+      })
+      await rewritePromise
+    })
+  })
+
+  it("14. Phase 5.4 — Disables card Export & Export All in AdVariationManager when generating copy or when no variation is valid", () => {
+    const soloConfig: AdStudioConfig = {
+      ...initialStudioConfig,
+      productName: "Guard Product",
+      productDescription: "Guard description"
+    }
+
+    const bgItem: GeneratedBackgroundItem = {
+      id: "bg-guard",
+      providerUsed: "cloudflare",
+      modelUsed: "@cf/black-forest-labs/flux-2-klein-9b",
+      promptUsed: "studio backdrop",
+      negativePromptUsed: "",
+      formatUsed: "square",
+      width: 1080,
+      height: 1080,
+      aspectRatio: "1:1",
+      stabilityAspectRatio: "1:1",
+      generatedAt: "2026-12-01T08:00:00.000Z",
+      visual: {
+        base64: sampleDataUrl.split(",")[1],
+        format: "png",
+        dataUrl: sampleDataUrl,
+        aspectRatio: "1:1",
+        finishReason: "SUCCESS"
+      }
+    }
+
+    const validPair = buildFourPresetVariations({
+      config: soloConfig,
+      generatedCopy: mockCopy,
+      baseEditableCopy: mockCopy,
+      generatedBackgrounds: [bgItem],
+      selectedBackgroundId: "bg-guard",
+      idPrefix: "guard"
+    }).slice(0, 2)
+
+    const { getByRole, getByLabelText, rerender } = render(
+      React.createElement(AdVariationManager, {
+        variations: validPair,
+        activeVariationId: validPair[0].id,
+        config: soloConfig,
+        productImage: initialAsset,
+        logoImage: initialAsset,
+        generatedBackgrounds: [bgItem],
+        selectedBackground: bgItem,
+        exportFormat: "png",
+        exportQuality: 0.92,
+        isExporting: false,
+        isGeneratingCopy: true,
+        copyProvider: "cloudflare",
+        onSelectVariation: () => {},
+        onGeneratePresetVariations: () => {},
+        onAddVariation: () => null,
+        onRenameVariation: () => true,
+        onDeleteVariation: () => true,
+        onRestoreVariation: () => {},
+        onExportVariation: async () => true,
+        onExportAllVariations: async () => true
+      })
+    )
+
+    expect(
+      (
+        getByRole("button", {
+          name: /Export All/i
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true)
+    expect(
+      (getByLabelText(`Export ${validPair[0].name}`) as HTMLButtonElement)
+        .disabled
+    ).toBe(true)
+
+    const invalidPair = validPair.map(v => ({
+      ...v,
+      headline: ""
+    }))
+
+    rerender(
+      React.createElement(AdVariationManager, {
+        variations: invalidPair,
+        activeVariationId: invalidPair[0].id,
+        config: soloConfig,
+        productImage: initialAsset,
+        logoImage: initialAsset,
+        generatedBackgrounds: [bgItem],
+        selectedBackground: bgItem,
+        exportFormat: "png",
+        exportQuality: 0.92,
+        isExporting: false,
+        isGeneratingCopy: false,
+        copyProvider: "cloudflare",
+        onSelectVariation: () => {},
+        onGeneratePresetVariations: () => {},
+        onAddVariation: () => null,
+        onRenameVariation: () => true,
+        onDeleteVariation: () => true,
+        onRestoreVariation: () => {},
+        onExportVariation: async () => true,
+        onExportAllVariations: async () => true
+      })
+    )
+
+    expect(
+      (
+        getByRole("button", {
+          name: /Export All/i
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true)
+  })
 })

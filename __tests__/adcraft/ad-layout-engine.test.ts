@@ -16,6 +16,7 @@ import {
   drawRoundedRect,
   fitSingleLineText,
   fitTextToBox,
+  loadImage,
   renderAdComposition,
   renderAdCompositionToCanvas,
   wrapText,
@@ -1679,6 +1680,227 @@ describe("AdCraft Phase A3: Ad Layout Engine & Composition Utilities", () => {
         }
       } finally {
         global.Image = originalImage
+      }
+    })
+  })
+
+  describe("16. Phase 5.4 — Canvas Render & Blob Export Integrity", () => {
+    function installMockImage(dimensions = { width: 100, height: 100 }) {
+      const originalImage = global.Image
+      class MockImage {
+        width = dimensions.width
+        height = dimensions.height
+        naturalWidth = dimensions.width
+        naturalHeight = dimensions.height
+        crossOrigin: string | null = null
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        private _src = ""
+        set src(val: string) {
+          this._src = val
+          setTimeout(() => this.onload?.(), 0)
+        }
+        get src() {
+          return this._src
+        }
+      }
+      global.Image = MockImage as any
+      return () => {
+        global.Image = originalImage
+      }
+    }
+
+    function createSimpleMockCtx() {
+      const grad = { addColorStop: jest.fn() }
+      return {
+        font: "16px sans-serif",
+        fillStyle: "#000000",
+        strokeStyle: "#000000",
+        textAlign: "left",
+        textBaseline: "top",
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        shadowColor: "",
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        globalAlpha: 1,
+        lineWidth: 1,
+        save: jest.fn(),
+        restore: jest.fn(),
+        beginPath: jest.fn(),
+        roundRect: jest.fn(),
+        rect: jest.fn(),
+        clip: jest.fn(),
+        fill: jest.fn(),
+        stroke: jest.fn(),
+        drawImage: jest.fn(),
+        fillRect: jest.fn(),
+        fillText: jest.fn(),
+        measureText: (text: string) => ({ width: text.length * 9 }),
+        createLinearGradient: () => grad
+      }
+    }
+
+    it("rejects empty or 0x0 images cleanly in loadImage", async () => {
+      await expect(loadImage("   ")).rejects.toThrow(/image source is empty/i)
+
+      const restoreImage = installMockImage({ width: 0, height: 0 })
+      try {
+        await expect(loadImage("data:image/png;base64,iVBORw0KGgo=")).rejects.toThrow(
+          /invalid dimensions/i
+        )
+      } finally {
+        restoreImage()
+      }
+    })
+
+    it("rejects null blobs, zero-byte blobs, and synchronous toBlob failures with AdCompositionError", async () => {
+      const restoreImage = installMockImage()
+      try {
+        const mockCtx = createSimpleMockCtx()
+
+        const nullBlobCanvas = {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx),
+          toBlob: (cb: (b: Blob | null) => void) => cb(null)
+        } as unknown as HTMLCanvasElement
+
+        await expect(renderAdComposition(baseInput, nullBlobCanvas)).rejects.toThrow(
+          AdCompositionError
+        )
+
+        const emptyBlobCanvas = {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx),
+          toBlob: (cb: (b: Blob | null) => void, mime: string) =>
+            cb(new Blob([], { type: mime }))
+        } as unknown as HTMLCanvasElement
+
+        await expect(renderAdComposition(baseInput, emptyBlobCanvas)).rejects.toThrow(
+          /valid image blob/i
+        )
+
+        const throwingCanvas = {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx),
+          toBlob: () => {
+            throw new Error("Tainted canvas")
+          }
+        } as unknown as HTMLCanvasElement
+
+        await expect(renderAdComposition(baseInput, throwingCanvas)).rejects.toThrow(
+          /Tainted canvas/i
+        )
+      } finally {
+        restoreImage()
+      }
+    })
+
+    it("validates toDataURL fallback payloads and supports JPEG/WebP output formats", async () => {
+      const restoreImage = installMockImage()
+      try {
+        const mockCtx = createSimpleMockCtx()
+
+        const validFallbackCanvas = {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx),
+          toDataURL: jest.fn(
+            (mime: string) =>
+              `data:${mime};base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==`
+          )
+        } as unknown as HTMLCanvasElement
+
+        const jpegRes = await renderAdComposition(
+          { ...baseInput, outputFormat: "jpeg", quality: 0.85 },
+          validFallbackCanvas
+        )
+        expect(jpegRes.mimeType).toBe("image/jpeg")
+        expect(jpegRes.blob.size).toBeGreaterThan(0)
+        expect((validFallbackCanvas.toDataURL as jest.Mock)).toHaveBeenCalledWith(
+          "image/jpeg",
+          0.85
+        )
+
+        const webpRes = await renderAdComposition(
+          { ...baseInput, outputFormat: "webp" },
+          validFallbackCanvas
+        )
+        expect(webpRes.mimeType).toBe("image/webp")
+        expect(webpRes.blob.size).toBeGreaterThan(0)
+        expect((validFallbackCanvas.toDataURL as jest.Mock)).toHaveBeenCalledWith(
+          "image/webp",
+          0.92
+        )
+
+        const invalidFallbackCanvas = {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx),
+          toDataURL: () => "data:,"
+        } as unknown as HTMLCanvasElement
+
+        await expect(
+          renderAdComposition(baseInput, invalidFallbackCanvas)
+        ).rejects.toThrow(/invalid or empty image payload/i)
+      } finally {
+        restoreImage()
+      }
+    })
+
+    it("releases temporary offscreen canvas dimensions after export while preserving explicit customCanvas dimensions", async () => {
+      const restoreImage = installMockImage()
+      const originalCreateElement = document.createElement.bind(document)
+      const mockCtx = createSimpleMockCtx()
+      let exportedWidthAtToBlob = 0
+      let exportedHeightAtToBlob = 0
+
+      const offscreenCanvas = {
+        width: 0,
+        height: 0,
+        getContext: jest.fn(() => mockCtx),
+        toBlob: (cb: (b: Blob | null) => void, mime: string) => {
+          exportedWidthAtToBlob = offscreenCanvas.width
+          exportedHeightAtToBlob = offscreenCanvas.height
+          cb(new Blob(["offscreen-bytes"], { type: mime }))
+        }
+      } as unknown as HTMLCanvasElement
+
+      const customCanvas = {
+        width: 0,
+        height: 0,
+        getContext: jest.fn(() => mockCtx),
+        toBlob: (cb: (b: Blob | null) => void, mime: string) => {
+          cb(new Blob(["custom-bytes"], { type: mime }))
+        }
+      } as unknown as HTMLCanvasElement
+
+      const createElementSpy = jest
+        .spyOn(document, "createElement")
+        .mockImplementation(((tagName: string) => {
+          if (tagName === "canvas") {
+            return offscreenCanvas as any
+          }
+          return originalCreateElement(tagName)
+        }) as any)
+
+      try {
+        await renderAdComposition(baseInput)
+        expect(exportedWidthAtToBlob).toBe(1080)
+        expect(exportedHeightAtToBlob).toBe(1080)
+        expect(offscreenCanvas.width).toBe(0)
+        expect(offscreenCanvas.height).toBe(0)
+
+        await renderAdComposition(baseInput, customCanvas)
+        expect(customCanvas.width).toBe(1080)
+        expect(customCanvas.height).toBe(1080)
+      } finally {
+        createElementSpy.mockRestore()
+        restoreImage()
       }
     })
   })
