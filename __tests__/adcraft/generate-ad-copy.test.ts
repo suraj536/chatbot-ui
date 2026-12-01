@@ -5,7 +5,9 @@ import {
   calculateGeminiRetryDelayMs,
   cleanAndParseGeminiJson,
   createGeminiSseParser,
+  DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
   DEFAULT_GEMINI_TIMEOUT_MS,
+  GEMINI_THINKING_MAX_OUTPUT_TOKENS,
   GEMINI_TOTAL_ATTEMPTS,
   generateAdvertisingCopy,
   isRetryableGeminiHttpStatus,
@@ -13,6 +15,8 @@ import {
   MAX_GEMINI_TIMEOUT_MS,
   MIN_GEMINI_RETRY_WINDOW_MS,
   MIN_GEMINI_TIMEOUT_MS,
+  readResponseTextWithAbort,
+  resolveGeminiMaxOutputTokens,
   resolveGeminiThinkingConfig,
   resolveGeminiTimeoutMs
 } from "@/lib/server/adcraft/generate-ad-copy"
@@ -363,6 +367,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       const parsedBody = JSON.parse(calledInit.body)
       expect(parsedBody.generationConfig).toEqual({
         temperature: 0.4,
+        maxOutputTokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
         responseMimeType: "application/json",
         thinkingConfig: {
           thinkingBudget: 0
@@ -410,6 +415,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       const parsedBody = JSON.parse(calledInit.body)
       expect(parsedBody.generationConfig).toEqual({
         temperature: 0.4,
+        maxOutputTokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
         responseMimeType: "application/json",
         thinkingConfig: {
           thinkingBudget: 0
@@ -441,6 +447,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       })
       expect(JSON.parse(mockFetch.mock.calls[0][1].body).generationConfig).toEqual({
         temperature: 0.4,
+        maxOutputTokens: GEMINI_THINKING_MAX_OUTPUT_TOKENS,
         responseMimeType: "application/json"
       })
 
@@ -452,6 +459,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       })
       expect(JSON.parse(mockFetch.mock.calls[1][1].body).generationConfig).toEqual({
         temperature: 0.4,
+        maxOutputTokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
         responseMimeType: "application/json"
       })
 
@@ -466,6 +474,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       )
       expect(JSON.parse(mockFetch.mock.calls[2][1].body).generationConfig).toEqual({
         temperature: 0.4,
+        maxOutputTokens: GEMINI_THINKING_MAX_OUTPUT_TOKENS,
         responseMimeType: "application/json",
         thinkingConfig: {
           thinkingLevel: "low"
@@ -1733,7 +1742,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
     })
 
     it.each([
-      [400, "INVALID_ARGUMENT", 400, "INVALID_API_KEY_OR_REQUEST"],
+      [400, "INVALID_ARGUMENT", 400, "INVALID_REQUEST"],
       [401, "UNAUTHENTICATED", 400, "INVALID_API_KEY_OR_REQUEST"],
       [403, "PERMISSION_DENIED", 400, "INVALID_API_KEY_OR_REQUEST"],
       [404, "NOT_FOUND", 404, "MODEL_NOT_AVAILABLE"],
@@ -2168,7 +2177,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
         upstreamCode: 400,
         upstreamStatus: "INVALID_ARGUMENT",
         expectedStatus: 400,
-        expectedCode: "INVALID_API_KEY_OR_REQUEST"
+        expectedCode: "INVALID_REQUEST"
       }
     ])(
       "does not retry non-retryable mid-stream SSE $upstreamCode error event and preserves selected model",
@@ -2911,6 +2920,255 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       } finally {
         errorSpy.mockRestore()
       }
+    })
+  })
+
+  // ==========================================================================
+  // 12. GEMINI KEY HYGIENE, OUTPUT BOUNDS & RESILIENCE (CHECKPOINT G4)
+  // ==========================================================================
+  describe("Checkpoint G4 — Gemini Key Hygiene, Output Bounds, Classification & Cleanup", () => {
+    it("trims padded API keys before sending x-goog-api-key header and rejects newline control chars", async () => {
+      const mockPayload = {
+        candidates: [
+          {
+            content: {
+              parts: [{ text: JSON.stringify(validGeminiOutput) }]
+            }
+          }
+        ]
+      }
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(mockPayload)
+      })
+
+      await generateAdvertisingCopy({
+        request: validRequest,
+        apiKey: "   AIzaSyTrimmedMockKey_12345 \t ",
+        fetchFn: mockFetch as any
+      })
+
+      const [, init] = mockFetch.mock.calls[0]
+      expect(init.headers["x-goog-api-key"]).toBe("AIzaSyTrimmedMockKey_12345")
+
+      await expect(
+        generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: "AIzaSyLineBreak\nKey",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST",
+        diagnostics: expect.objectContaining({
+          failurePhase: "request_preparation"
+        })
+      })
+    })
+
+    it("selects appropriate bounded maxOutputTokens per model and aligns concise schema prompt rules", () => {
+      expect(resolveGeminiMaxOutputTokens("gemini-2.5-flash")).toBe(2048)
+      expect(resolveGeminiMaxOutputTokens("gemini-2.0-flash-lite")).toBe(2048)
+      expect(resolveGeminiMaxOutputTokens("gemini-2.5-pro")).toBe(4096)
+      expect(resolveGeminiMaxOutputTokens("gemini-3.8-flash")).toBe(4096)
+      expect(resolveGeminiMaxOutputTokens("gemini-3.5-flash-lite")).toBe(4096)
+
+      const prompt = buildAdCopySystemInstruction()
+      expect(prompt).toContain("no markdown fences")
+      expect(prompt).toContain("visualDirection")
+      expect(prompt).toContain("20-400 characters")
+      expect(prompt).toContain("backgroundPrompt")
+      expect(prompt).toContain("30-500 characters")
+      expect(prompt).toContain("6-digit hex color strings")
+      expect(prompt).toContain("never exceed 5")
+    })
+
+    it("includes sanitized finishReason diagnostics on malformed JSON and schema validation errors", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        // 1. Malformed truncated candidate JSON with finishReason: MAX_TOKENS
+        const truncatedJsonFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: async () =>
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ text: '{"headline":"Cut off mid-stream' }]
+                  },
+                  finishReason: "MAX_TOKENS"
+                }
+              ]
+            })
+        })
+
+        let parseErr: any
+        await generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: "mock-g4-key",
+          requestId: "req-g4-max-tokens-parse",
+          fetchFn: truncatedJsonFetch as any
+        }).catch(err => {
+          parseErr = err
+        })
+
+        expect(parseErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(parseErr.code).toBe("MALFORMED_AI_RESPONSE")
+        expect(parseErr.diagnostics).toMatchObject({
+          failurePhase: "response_parsing",
+          finishReason: "MAX_TOKENS"
+        })
+        expect(parseErr.diagnostics.providerReason).toContain("MAX_TOKENS")
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini candidate JSON parse failed:",
+          expect.objectContaining({
+            requestId: "req-g4-max-tokens-parse",
+            finishReason: "MAX_TOKENS"
+          })
+        )
+
+        // 2. Schema validation failure with finishReason: SAFETY
+        const schemaBadFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: async () =>
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ text: JSON.stringify({ headline: "Hi" }) }]
+                  },
+                  finishReason: "SAFETY"
+                }
+              ]
+            })
+        })
+
+        let schemaErr: any
+        await generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: "mock-g4-key",
+          requestId: "req-g4-schema-finish-reason",
+          fetchFn: schemaBadFetch as any
+        }).catch(err => {
+          schemaErr = err
+        })
+
+        expect(schemaErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(schemaErr.code).toBe("SCHEMA_VALIDATION_ERROR")
+        expect(schemaErr.diagnostics).toMatchObject({
+          failurePhase: "response_parsing",
+          finishReason: "SAFETY"
+        })
+        expect(schemaErr.diagnostics.providerReason).toContain("SAFETY")
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("distinguishes HTTP 400 INVALID_REQUEST from 400 API_KEY_INVALID and 401/403 authentication errors", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        const invalidParamFetch = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 400,
+          statusText: "Bad Request",
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 400,
+                status: "INVALID_ARGUMENT",
+                message: "Unknown field in generationConfig"
+              }
+            })
+        })
+
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: "mock-g4-key",
+            fetchFn: invalidParamFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 400,
+          code: "INVALID_REQUEST",
+          diagnostics: expect.objectContaining({
+            upstreamStatus: 400,
+            providerErrorCode: "INVALID_ARGUMENT",
+            failurePhase: "response_headers"
+          })
+        })
+
+        const invalidAuthFetch = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 403,
+          statusText: "Forbidden",
+          text: async () =>
+            JSON.stringify({
+              error: {
+                code: 403,
+                status: "PERMISSION_DENIED",
+                message: "Caller lacks permission"
+              }
+            })
+        })
+
+        await expect(
+          generateAdvertisingCopy({
+            request: validRequest,
+            apiKey: "mock-g4-key",
+            fetchFn: invalidAuthFetch as any
+          })
+        ).rejects.toMatchObject({
+          status: 400,
+          code: "INVALID_API_KEY_OR_REQUEST",
+          diagnostics: expect.objectContaining({
+            upstreamStatus: 403,
+            providerErrorCode: "PERMISSION_DENIED"
+          })
+        })
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("cancels underlying response body safely in readResponseTextWithAbort on abort without unhandled rejections", async () => {
+      // 1. Aborted mid-read cancels body cleanly even if cancel rejects asynchronously
+      const controller1 = new AbortController()
+      const cancel1 = jest.fn().mockRejectedValue(new Error("Stream already locked"))
+      const stalledResponse = {
+        body: { cancel: cancel1 },
+        text: () => new Promise<string>(() => {})
+      } as unknown as Response
+
+      const readPromise1 = readResponseTextWithAbort(
+        stalledResponse,
+        controller1.signal
+      )
+      controller1.abort()
+
+      await expect(readPromise1).rejects.toMatchObject({ name: "AbortError" })
+      expect(cancel1).toHaveBeenCalledTimes(1)
+
+      // 2. Pre-aborted signal calls body.cancel() and tolerates synchronous throws
+      const controller2 = new AbortController()
+      controller2.abort()
+      const cancel2 = jest.fn(() => {
+        throw new Error("Sync cancel failure")
+      })
+      const preAbortedResponse = {
+        body: { cancel: cancel2 },
+        text: jest.fn()
+      } as unknown as Response
+
+      await expect(
+        readResponseTextWithAbort(preAbortedResponse, controller2.signal)
+      ).rejects.toMatchObject({ name: "AbortError" })
+      expect(cancel2).toHaveBeenCalledTimes(1)
     })
   })
 })

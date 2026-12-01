@@ -27,6 +27,7 @@ export interface AdCopyErrorDiagnostics {
   upstreamStatus?: number
   providerErrorCode?: number | string
   providerReason?: string
+  finishReason?: string
   retryCount?: number
   retryAfterSeconds?: number
 }
@@ -83,22 +84,25 @@ STRICT ACCURACY RULES (CRITICAL):
    - Respect the specified creative aspect ratio.
 
 OUTPUT FORMAT:
-You MUST respond with a valid, parseable JSON object matching this exact schema:
+You MUST respond ONLY with a single raw, valid, parseable JSON object (no markdown fences or surrounding text) matching this exact schema:
 {
   "headline": "Punchy main hook / headline (10-60 characters)",
   "primaryText": "Compelling primary advertising copy (20-250 characters)",
   "description": "Supporting description or subhead (10-150 characters)",
   "callToAction": "Action-oriented CTA phrase (2-30 characters)",
-  "visualDirection": "Art direction notes explaining layout, placement, and visual hierarchy",
-  "backgroundPrompt": "A detailed commercial background visual prompt (NO text, NO words, studio lighting, negative space for product)",
+  "visualDirection": "Concise art direction notes explaining layout, placement, and visual hierarchy (20-400 characters)",
+  "backgroundPrompt": "Detailed commercial background visual prompt with NO text, NO words, studio lighting, and negative space for product (30-500 characters)",
   "suggestedLayout": {
     "textPlacement": "top" | "bottom" | "left" | "right" | "center",
     "productPlacement": "center" | "right" | "bottom" | "floating",
-    "colorPaletteSuggestion": ["#HEX1", "#HEX2", "#HEX3"]
+    "colorPaletteSuggestion": ["#111827", "#F8FAFC", "#2563EB"]
   },
   "headlineAlternatives": ["Alternative headline 1", "Alternative headline 2"],
   "copyAlternatives": ["Alternative primary copy 1", "Alternative primary copy 2"]
-}`
+}
+CONSTRAINTS:
+- "colorPaletteSuggestion" entries MUST be 1-4 valid 6-digit hex color strings starting with '#' (e.g. "#111827").
+- Provide 2-3 concise alternatives in "headlineAlternatives" and "copyAlternatives" (never exceed 5).`
 }
 
 /**
@@ -279,7 +283,11 @@ export function sleepWithAbort(delayMs: number, signal: AbortSignal): Promise<vo
   })
 }
 
-function classifyUpstreamHttpError(upstreamStatus: number, modelId: string) {
+function classifyUpstreamHttpError(
+  upstreamStatus: number,
+  modelId: string,
+  rawProviderMessage?: unknown
+) {
   if (upstreamStatus === 429) {
     return {
       status: 429,
@@ -288,16 +296,33 @@ function classifyUpstreamHttpError(upstreamStatus: number, modelId: string) {
         "Google Gemini rate limit reached or quota exhausted. Please check your account quota or try again later."
     }
   }
-  if (
-    upstreamStatus === 400 ||
-    upstreamStatus === 401 ||
-    upstreamStatus === 403
-  ) {
+  if (upstreamStatus === 401 || upstreamStatus === 403) {
     return {
       status: 400,
       code: "INVALID_API_KEY_OR_REQUEST",
       sanitizedMessage:
         "Invalid or unauthorized Google Gemini API request. Please verify your API key in profile settings."
+    }
+  }
+  if (upstreamStatus === 400) {
+    const isKeyInvalidError =
+      typeof rawProviderMessage === "string" &&
+      /\b(api[_ ]?key[_ ]?invalid|invalid[_ ]?api[_ ]?key|api key not valid)\b/i.test(
+        rawProviderMessage
+      )
+    if (isKeyInvalidError) {
+      return {
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST",
+        sanitizedMessage:
+          "Invalid or unauthorized Google Gemini API request. Please verify your API key in profile settings."
+      }
+    }
+    return {
+      status: 400,
+      code: "INVALID_REQUEST",
+      sanitizedMessage:
+        "Google Gemini rejected the request parameters or configuration. Please retry or select another supported Gemini model."
     }
   }
   if (upstreamStatus === 404) {
@@ -777,12 +802,28 @@ export function readResponseTextWithAbort(
   response: Response,
   signal: AbortSignal
 ): Promise<string> {
+  const cancelBodySafely = () => {
+    try {
+      const body = (response as any)?.body
+      if (body && typeof body.cancel === "function") {
+        Promise.resolve(body.cancel()).catch(() => {})
+      }
+    } catch {
+      // Ignore stream cancellation errors on locked or mocked responses
+    }
+  }
+
   if (signal.aborted) {
+    cancelBodySafely()
     return Promise.reject(createAbortError())
   }
 
   return new Promise<string>((resolve, reject) => {
+    let settled = false
     const onAbort = () => {
+      if (settled) return
+      settled = true
+      cancelBodySafely()
       reject(createAbortError())
     }
 
@@ -790,10 +831,14 @@ export function readResponseTextWithAbort(
 
     Promise.resolve(response.text()).then(
       text => {
+        if (settled) return
+        settled = true
         signal.removeEventListener("abort", onAbort)
         resolve(text)
       },
       err => {
+        if (settled) return
+        settled = true
         signal.removeEventListener("abort", onAbort)
         reject(err)
       }
@@ -895,6 +940,23 @@ export function extractSafeNetworkError(err: any, secretToRedact: string) {
   }
 }
 
+export const DEFAULT_GEMINI_MAX_OUTPUT_TOKENS = 2048
+export const GEMINI_THINKING_MAX_OUTPUT_TOKENS = 4096
+
+/**
+ * Resolves a bounded maxOutputTokens ceiling appropriate to each Gemini model family.
+ * Models with active thinking overhead (`gemini-2.5-pro`, Gemini 3.x) receive extra
+ * headroom so reasoning tokens do not truncate structured JSON output.
+ */
+export function resolveGeminiMaxOutputTokens(
+  modelId: SupportedGeminiModel | string
+): number {
+  if (modelId === "gemini-2.5-pro" || modelId.startsWith("gemini-3")) {
+    return GEMINI_THINKING_MAX_OUTPUT_TOKENS
+  }
+  return DEFAULT_GEMINI_MAX_OUTPUT_TOKENS
+}
+
 /**
  * Returns model-specific thinkingConfig compatible with each Gemini model family.
  * - Gemini 3.x: low thinkingLevel for fast structured JSON generation
@@ -932,9 +994,10 @@ export async function generateAdvertisingCopy({
   const startedAt = Date.now()
   const effectiveTimeoutMs = resolveGeminiTimeoutMs(timeoutMs)
   const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000))
+  const cleanApiKey = typeof apiKey === "string" ? apiKey.trim() : ""
   let currentPhase: GeminiRequestPhase = "request_preparation"
   const diagnosticSecrets = [
-    apiKey,
+    cleanApiKey,
     request.productDescription,
     request.productName
   ]
@@ -952,12 +1015,21 @@ export async function generateAdvertisingCopy({
     upstreamStatus?: number
     providerErrorCode?: number | string
     rawProviderReason?: unknown
+    finishReason?: string
   }): AdCopyErrorDiagnostics => {
     const safeReason =
       opts.rawProviderReason !== undefined
         ? sanitizeDiagnosticText(String(opts.rawProviderReason), {
             secrets: diagnosticSecrets,
             maxLength: 180,
+            stripUrls: true
+          })
+        : undefined
+    const safeFinishReason =
+      typeof opts.finishReason === "string"
+        ? sanitizeDiagnosticText(opts.finishReason, {
+            secrets: diagnosticSecrets,
+            maxLength: 64,
             stripUrls: true
           })
         : undefined
@@ -994,6 +1066,7 @@ export async function generateAdvertisingCopy({
       ...(safeProviderErrorCode !== undefined
         ? { providerErrorCode: safeProviderErrorCode }
         : {}),
+      ...(safeFinishReason ? { finishReason: safeFinishReason } : {}),
       ...(safeReason && safeReason !== "No details"
         ? { providerReason: safeReason }
         : {})
@@ -1004,7 +1077,7 @@ export async function generateAdvertisingCopy({
     fetchFn ||
     (typeof fetch !== "undefined" ? fetch : (globalThis as any).fetch)
 
-  if (!apiKey || apiKey.trim() === "") {
+  if (!cleanApiKey) {
     throw new AdCopyGenerationError(
       "Google Gemini API Key not found. Please configure it in your profile settings or environment variables.",
       400,
@@ -1012,6 +1085,18 @@ export async function generateAdvertisingCopy({
       buildGeminiDiagnostics({
         failurePhase: "request_preparation",
         rawProviderReason: "Google Gemini API key is missing"
+      })
+    )
+  }
+
+  if (/[\r\n]/.test(cleanApiKey)) {
+    throw new AdCopyGenerationError(
+      "Google Gemini API Key format is invalid. Please remove line breaks in profile settings.",
+      400,
+      "INVALID_API_KEY_OR_REQUEST",
+      buildGeminiDiagnostics({
+        failurePhase: "request_preparation",
+        rawProviderReason: "Gemini API key contains invalid line break characters"
       })
     )
   }
@@ -1034,6 +1119,7 @@ export async function generateAdvertisingCopy({
   const thinkingConfig = resolveGeminiThinkingConfig(modelId)
   const generationConfig: Record<string, any> = {
     temperature: 0.4,
+    maxOutputTokens: resolveGeminiMaxOutputTokens(modelId),
     responseMimeType: "application/json",
     ...(thinkingConfig ? { thinkingConfig } : {})
   }
@@ -1109,7 +1195,7 @@ export async function generateAdvertisingCopy({
           method: "POST",
           headers: {
             "Content-Type": "application/json",
-            "x-goog-api-key": apiKey
+            "x-goog-api-key": cleanApiKey
           },
           body: JSON.stringify(requestBody),
           signal: controller.signal
@@ -1148,7 +1234,7 @@ export async function generateAdvertisingCopy({
           )
         }
 
-        const networkMeta = extractSafeNetworkError(err, apiKey)
+        const networkMeta = extractSafeNetworkError(err, cleanApiKey)
         console.error("AdCraft Gemini network failure:", {
           requestId: correlationId,
           provider: GEMINI_PROVIDER_NAME,
@@ -1194,7 +1280,8 @@ export async function generateAdvertisingCopy({
       }) => {
         const { status, code, sanitizedMessage } = classifyUpstreamHttpError(
           failure.upstreamStatus,
-          modelId
+          modelId,
+          failure.rawProviderMessage
         )
         const sanitizedProviderMessage =
           sanitizeDiagnosticText(failure.rawProviderMessage, {
@@ -1378,7 +1465,7 @@ export async function generateAdvertisingCopy({
             )
           }
 
-          const networkMeta = extractSafeNetworkError(err, apiKey)
+          const networkMeta = extractSafeNetworkError(err, cleanApiKey)
           console.error("AdCraft Gemini response read failure:", {
             requestId: correlationId,
             provider: GEMINI_PROVIDER_NAME,
@@ -1486,7 +1573,7 @@ export async function generateAdvertisingCopy({
           )
         }
 
-        const networkMeta = extractSafeNetworkError(err, apiKey)
+        const networkMeta = extractSafeNetworkError(err, cleanApiKey)
         console.error("AdCraft Gemini response read failure:", {
           requestId: correlationId,
           provider: GEMINI_PROVIDER_NAME,
@@ -1548,6 +1635,13 @@ export async function generateAdvertisingCopy({
   }
 
   currentPhase = "response_parsing"
+  const safeFinishReason = successfulStream.blockReason
+    ? sanitizeDiagnosticText(String(successfulStream.blockReason), {
+        secrets: diagnosticSecrets,
+        maxLength: 64,
+        stripUrls: true
+      })
+    : undefined
 
   if (successfulStream.hasMalformedPayload) {
     console.error("Gemini returned non-JSON response:", {
@@ -1565,10 +1659,15 @@ export async function generateAdvertisingCopy({
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
       malformedErrorType: successfulStream.malformedErrorType,
+      ...(safeFinishReason ? { finishReason: safeFinishReason } : {}),
       failurePhase: "response_parsing",
       errorName: "MalformedResponseError",
       status: response.status
     })
+    const baseMalformedReason =
+      successfulStream.malformedErrorType === "SSE_EVENT_JSON"
+        ? "Malformed SSE JSON event received from Gemini"
+        : "Malformed streaming payload received from Gemini"
     throw new AdCopyGenerationError(
       "Gemini returned an invalid or unparseable response. Please try again.",
       502,
@@ -1579,10 +1678,10 @@ export async function generateAdvertisingCopy({
         headersDurationMs: successfulHeadersDurationMs,
         streamDurationMs: successfulStream.metrics.streamDurationMs,
         upstreamStatus: response.status,
-        rawProviderReason:
-          successfulStream.malformedErrorType === "SSE_EVENT_JSON"
-            ? "Malformed SSE JSON event received from Gemini"
-            : "Malformed streaming payload received from Gemini"
+        finishReason: safeFinishReason,
+        rawProviderReason: safeFinishReason
+          ? `${baseMalformedReason} (finish reason: ${safeFinishReason})`
+          : baseMalformedReason
       })
     )
   }
@@ -1590,13 +1689,7 @@ export async function generateAdvertisingCopy({
   const rawCandidateText = successfulStream.rawCandidateText
 
   if (!rawCandidateText) {
-    const blockReason = successfulStream.blockReason || "UNKNOWN"
-    const safeBlockReason =
-      sanitizeDiagnosticText(String(blockReason), {
-        secrets: diagnosticSecrets,
-        maxLength: 64,
-        stripUrls: true
-      }) || "UNKNOWN"
+    const safeBlockReason = safeFinishReason || "UNKNOWN"
     console.error("Gemini returned no content candidate:", {
       requestId: correlationId,
       provider: GEMINI_PROVIDER_NAME,
@@ -1616,7 +1709,7 @@ export async function generateAdvertisingCopy({
       blockReason: safeBlockReason
     })
     throw new AdCopyGenerationError(
-      `Gemini returned no content. Finish reason: ${blockReason}`,
+      `Gemini returned no content. Finish reason: ${safeBlockReason}`,
       502,
       "EMPTY_CANDIDATE",
       buildGeminiDiagnostics({
@@ -1625,6 +1718,7 @@ export async function generateAdvertisingCopy({
         headersDurationMs: successfulHeadersDurationMs,
         streamDurationMs: successfulStream.metrics.streamDurationMs,
         upstreamStatus: response.status,
+        finishReason: safeBlockReason,
         rawProviderReason:
           safeBlockReason !== "UNKNOWN"
             ? `Model returned no content (finish reason: ${safeBlockReason})`
@@ -1659,10 +1753,15 @@ export async function generateAdvertisingCopy({
       headersDurationMs: successfulHeadersDurationMs,
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
+      ...(safeFinishReason ? { finishReason: safeFinishReason } : {}),
       failurePhase: "response_parsing",
       errorName:
         typeof err?.name === "string" ? err.name : "AdCopyGenerationError"
     })
+    const baseParseReason =
+      errCategory === "EMPTY_RESPONSE"
+        ? "Empty candidate response received from Gemini"
+        : "Gemini candidate text was not valid JSON"
     throw new AdCopyGenerationError(
       errMessage,
       mappedStatus,
@@ -1673,10 +1772,10 @@ export async function generateAdvertisingCopy({
         headersDurationMs: successfulHeadersDurationMs,
         streamDurationMs: successfulStream.metrics.streamDurationMs,
         upstreamStatus: response.status,
-        rawProviderReason:
-          errCategory === "EMPTY_RESPONSE"
-            ? "Empty candidate response received from Gemini"
-            : "Gemini candidate text was not valid JSON"
+        finishReason: safeFinishReason,
+        rawProviderReason: safeFinishReason
+          ? `${baseParseReason} (finish reason: ${safeFinishReason})`
+          : baseParseReason
       })
     )
   }
@@ -1705,11 +1804,13 @@ export async function generateAdvertisingCopy({
       headersDurationMs: successfulHeadersDurationMs,
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
+      ...(safeFinishReason ? { finishReason: safeFinishReason } : {}),
       failurePhase: "response_parsing",
       errorName: "ZodValidationError",
       issueCount: failedFields.length,
       failedFields
     })
+    const baseSchemaReason = `Schema validation failed (${failedFields.length} issue${failedFields.length === 1 ? "" : "s"})`
     throw new AdCopyGenerationError(
       `Gemini response failed ad copy schema validation: ${issueSummary}`,
       502,
@@ -1720,7 +1821,10 @@ export async function generateAdvertisingCopy({
         headersDurationMs: successfulHeadersDurationMs,
         streamDurationMs: successfulStream.metrics.streamDurationMs,
         upstreamStatus: response.status,
-        rawProviderReason: `Schema validation failed (${failedFields.length} issue${failedFields.length === 1 ? "" : "s"})`
+        finishReason: safeFinishReason,
+        rawProviderReason: safeFinishReason
+          ? `${baseSchemaReason}; finish reason: ${safeFinishReason}`
+          : baseSchemaReason
       })
     )
   }

@@ -106,6 +106,8 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
   const [googleGeminiAPIKey, setGoogleGeminiAPIKey] = useState(
     profile?.google_gemini_api_key || ""
   )
+  const [clearedPersonalGeminiKey, setClearedPersonalGeminiKey] =
+    useState(false)
   const [mistralAPIKey, setMistralAPIKey] = useState(
     profile?.mistral_api_key || ""
   )
@@ -148,7 +150,7 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
       openai_api_key: openaiAPIKey,
       openai_organization_id: openaiOrgID,
       anthropic_api_key: anthropicAPIKey,
-      google_gemini_api_key: googleGeminiAPIKey,
+      google_gemini_api_key: googleGeminiAPIKey.trim(),
       mistral_api_key: mistralAPIKey,
       groq_api_key: groqAPIKey,
       perplexity_api_key: perplexityAPIKey,
@@ -164,6 +166,7 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
     })
 
     setProfile(updatedProfile)
+    setClearedPersonalGeminiKey(false)
 
     toast.success("Profile updated!")
 
@@ -644,7 +647,33 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
 
               <div className="space-y-1">
                 {envKeyMap["google"] ? (
-                  <Label>Google Gemini API key set by admin.</Label>
+                  <div className="space-y-1.5">
+                    <Label>Google Gemini API key set by admin.</Label>
+                    {googleGeminiAPIKey.trim().length > 0 && (
+                      <div className="bg-muted/40 space-y-2 rounded-md border p-2.5 text-xs">
+                        <p className="text-muted-foreground">
+                          A personal Gemini API key saved in your profile currently overrides the server environment key.
+                        </p>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            setGoogleGeminiAPIKey("")
+                            setClearedPersonalGeminiKey(true)
+                          }}
+                        >
+                          Clear saved personal key
+                        </Button>
+                      </div>
+                    )}
+                    {clearedPersonalGeminiKey &&
+                      googleGeminiAPIKey.trim().length === 0 && (
+                        <p className="text-muted-foreground text-xs">
+                          Personal Gemini API key marked for removal. Click Save to apply server environment key.
+                        </p>
+                      )}
+                  </div>
                 ) : (
                   <>
                     <Label>Google Gemini API Key</Label>
@@ -652,7 +681,10 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
                       placeholder="Google Gemini API Key"
                       type="password"
                       value={googleGeminiAPIKey}
-                      onChange={e => setGoogleGeminiAPIKey(e.target.value)}
+                      onChange={e => {
+                        setGoogleGeminiAPIKey(e.target.value)
+                        setClearedPersonalGeminiKey(false)
+                      }}
                     />
                   </>
                 )}
@@ -762,7 +794,16 @@ export const ProfileSettings: FC<ProfileSettingsProps> = ({}) => {
           </div>
 
           <div className="ml-auto space-x-2">
-            <Button variant="ghost" onClick={() => setIsOpen(false)}>
+            <Button
+              variant="ghost"
+              onClick={() => {
+                if (clearedPersonalGeminiKey) {
+                  setGoogleGeminiAPIKey(profile?.google_gemini_api_key || "")
+                  setClearedPersonalGeminiKey(false)
+                }
+                setIsOpen(false)
+              }}
+            >
               Cancel
             </Button>
 

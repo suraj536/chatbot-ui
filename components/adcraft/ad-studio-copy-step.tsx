@@ -167,6 +167,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     const attempt = copyGenerationErrorDetails?.attempt
     const headersDurationMs = copyGenerationErrorDetails?.headersDurationMs
     const streamDurationMs = copyGenerationErrorDetails?.streamDurationMs
+    const finishReason = copyGenerationErrorDetails?.finishReason
     const displayMessage =
       errorCode === "UPSTREAM_SERVICE_UNAVAILABLE" &&
       copyGenerationError ===
@@ -178,6 +179,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
       modelId ? `Model: ${modelId}` : null,
       errorCode ? `Error: ${errorCode}` : null,
       failurePhase ? `Phase: ${failurePhase}` : null,
+      finishReason ? `Finish Reason: ${finishReason}` : null,
       typeof timeoutMs === "number"
         ? `Timeout: ${formatDurationLabel(timeoutMs)}`
         : null,

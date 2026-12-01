@@ -149,16 +149,53 @@ export async function POST(request: Request) {
       )
     }
   } else if (provider === "gemini") {
+    const envGeminiKey =
+      typeof process.env[VALID_ENV_KEYS.GOOGLE_GEMINI_API_KEY] === "string"
+        ? process.env[VALID_ENV_KEYS.GOOGLE_GEMINI_API_KEY]!.trim()
+        : ""
+
     // Preserve exact Gemini profile key lookup & env fallback
-    const { data: rawProfile } = await supabase
+    const { data: rawProfile, error: profileError } = await supabase
       .from("profiles")
       .select("google_gemini_api_key")
       .eq("user_id", user.id)
       .single()
 
     const profile = rawProfile as { google_gemini_api_key: string | null } | null
+    const hasDatabaseError =
+      Boolean(profileError) && profileError?.code !== "PGRST116"
 
-    if (!profile) {
+    if (hasDatabaseError) {
+      console.error("AdCraft Gemini profile lookup error:", {
+        requestId,
+        provider: providerDisplayName,
+        modelId,
+        errorCategory: "PROFILE_LOOKUP_FAILED",
+        ...(typeof profileError?.code === "string"
+          ? { dbErrorCode: profileError.code }
+          : {}),
+        message:
+          sanitizeDiagnosticText(profileError?.message, {
+            secrets: envGeminiKey ? [envGeminiKey] : undefined,
+            maxLength: 150,
+            stripUrls: true
+          }) || "Profile lookup failed"
+      })
+
+      if (!envGeminiKey) {
+        return jsonWithRequestId(
+          {
+            message:
+              "Unable to verify your user profile due to a database error. Please try again shortly.",
+            code: "PROFILE_LOOKUP_FAILED"
+          },
+          503,
+          requestId
+        )
+      }
+
+      geminiApiKey = envGeminiKey
+    } else if (!profile) {
       return jsonWithRequestId(
         {
           message: "User profile not found. Please complete initial setup.",
@@ -167,12 +204,13 @@ export async function POST(request: Request) {
         404,
         requestId
       )
+    } else {
+      const normalizedProfileKey =
+        typeof profile.google_gemini_api_key === "string"
+          ? profile.google_gemini_api_key.trim()
+          : ""
+      geminiApiKey = normalizedProfileKey || envGeminiKey
     }
-
-    geminiApiKey =
-      profile.google_gemini_api_key ||
-      process.env[VALID_ENV_KEYS.GOOGLE_GEMINI_API_KEY] ||
-      ""
 
     if (!geminiApiKey || geminiApiKey.trim() === "") {
       return jsonWithRequestId(
@@ -300,6 +338,14 @@ export async function POST(request: Request) {
             stripUrls: true
           }) || modelId
         : modelId
+      const safeFinishReason =
+        typeof error.diagnostics?.finishReason === "string"
+          ? sanitizeDiagnosticText(error.diagnostics.finishReason, {
+              secrets: activeSecrets,
+              maxLength: 64,
+              stripUrls: true
+            })
+          : undefined
 
       const safeDiagnostics = error.diagnostics
         ? {
@@ -331,6 +377,7 @@ export async function POST(request: Request) {
             ...(safeProviderErrorCode !== undefined
               ? { providerErrorCode: safeProviderErrorCode }
               : {}),
+            ...(safeFinishReason ? { finishReason: safeFinishReason } : {}),
             ...(safeProviderReason ? { providerReason: safeProviderReason } : {}),
             ...(typeof error.diagnostics.retryCount === "number"
               ? { retryCount: error.diagnostics.retryCount }
@@ -371,12 +418,17 @@ export async function POST(request: Request) {
           : {}),
         ...(safeDiagnostics?.providerErrorCode !== undefined
           ? {
-              cfErrorCode: safeDiagnostics.providerErrorCode,
+              ...(provider === "cloudflare"
+                ? { cfErrorCode: safeDiagnostics.providerErrorCode }
+                : {}),
               providerErrorCode: safeDiagnostics.providerErrorCode
             }
           : {}),
         ...(safeDiagnostics?.retryCount !== undefined
           ? { retryCount: safeDiagnostics.retryCount }
+          : {}),
+        ...(safeDiagnostics?.finishReason
+          ? { finishReason: safeDiagnostics.finishReason }
           : {}),
         ...(safeDiagnostics?.providerReason
           ? { providerMessage: safeDiagnostics.providerReason }

@@ -1518,4 +1518,252 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
       }
     })
   })
+
+  describe("Checkpoint G4 — Gemini Key Normalization, Fallback & Profile Error Handling", () => {
+    it("falls back to trimmed env key when profile key is whitespace-only and preserves trimmed personal key precedence", async () => {
+      const originalEnvKey = process.env.GOOGLE_GEMINI_API_KEY
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      try {
+        process.env.GOOGLE_GEMINI_API_KEY = "  mock-env-gemini-key-trimmed  "
+        const mockSupabaseWhitespace = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { google_gemini_api_key: "   \n\t " },
+              error: null
+            })
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(
+          mockSupabaseWhitespace
+        )
+        mockGenerateAdvertisingCopy.mockResolvedValue(mockGeneratedCopy)
+
+        const fallbackRes = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(fallbackRes.status).toBe(200)
+        expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiKey: "mock-env-gemini-key-trimmed"
+          })
+        )
+
+        const mockSupabasePersonal = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: { google_gemini_api_key: "  mock-profile-key-xyz  " },
+              error: null
+            })
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(
+          mockSupabasePersonal
+        )
+
+        const personalRes = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(personalRes.status).toBe(200)
+        expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            apiKey: "mock-profile-key-xyz"
+          })
+        )
+      } finally {
+        infoSpy.mockRestore()
+        if (originalEnvKey === undefined) {
+          delete process.env.GOOGLE_GEMINI_API_KEY
+        } else {
+          process.env.GOOGLE_GEMINI_API_KEY = originalEnvKey
+        }
+      }
+    })
+
+    it("distinguishes Supabase profile query failures from missing profiles and honors workspace auth on env fallback", async () => {
+      const originalEnvKey = process.env.GOOGLE_GEMINI_API_KEY
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        // 1. Real DB query failure with no env key -> 503 PROFILE_LOOKUP_FAILED (not 404 PROFILE_NOT_FOUND)
+        delete process.env.GOOGLE_GEMINI_API_KEY
+        const dbErrSupabase = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: null,
+              error: { code: "08006", message: "Connection reset by DB" }
+            })
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(dbErrSupabase)
+
+        const dbErrRes = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(dbErrRes.status).toBe(503)
+        expect((await dbErrRes.json()).code).toBe("PROFILE_LOOKUP_FAILED")
+
+        // 2. Real DB query failure WITH env key still succeeds cleanly AND enforces workspace ownership
+        process.env.GOOGLE_GEMINI_API_KEY = "mock-env-fallback-key"
+        const workspaceId = "11111111-1111-4111-8111-111111111111"
+        const dbErrForbiddenWorkspaceSupabase = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockImplementation((table: string) => {
+            if (table === "profiles") {
+              return {
+                select: jest.fn().mockReturnThis(),
+                eq: jest.fn().mockReturnThis(),
+                single: jest.fn().mockResolvedValue({
+                  data: null,
+                  error: { code: "08006", message: "Temporary DB outage" }
+                })
+              }
+            }
+            return {
+              select: jest.fn().mockReturnThis(),
+              eq: jest.fn().mockReturnThis(),
+              maybeSingle: jest.fn().mockResolvedValue({
+                data: { id: workspaceId, user_id: "other-user" },
+                error: null
+              })
+            }
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(
+          dbErrForbiddenWorkspaceSupabase
+        )
+
+        const forbiddenRes = await POST({
+          json: jest.fn().mockResolvedValue({
+            ...geminiRequestBody,
+            workspaceId
+          })
+        } as unknown as Request)
+        expect(forbiddenRes.status).toBe(403)
+        expect((await forbiddenRes.json()).code).toBe("FORBIDDEN_WORKSPACE")
+
+        mockGenerateAdvertisingCopy.mockResolvedValueOnce(mockGeneratedCopy)
+        const allowedRes = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(allowedRes.status).toBe(200)
+        expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ apiKey: "mock-env-fallback-key" })
+        )
+
+        // 3. Genuine PGRST116 missing profile row still returns 404 PROFILE_NOT_FOUND
+        const pgrst116Supabase = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({
+              data: null,
+              error: { code: "PGRST116", message: "0 rows returned" }
+            })
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(
+          pgrst116Supabase
+        )
+
+        const missingRes = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(missingRes.status).toBe(404)
+        expect((await missingRes.json()).code).toBe("PROFILE_NOT_FOUND")
+      } finally {
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+        if (originalEnvKey === undefined) {
+          delete process.env.GOOGLE_GEMINI_API_KEY
+        } else {
+          process.env.GOOGLE_GEMINI_API_KEY = originalEnvKey
+        }
+      }
+    })
+
+    it("forwards sanitized finishReason diagnostics through POST route error responses", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      mockGenerateAdvertisingCopy.mockRejectedValueOnce(
+        new AdCopyGenerationError(
+          "Gemini returned an invalid or unparseable response. Please try again.",
+          502,
+          "MALFORMED_AI_RESPONSE",
+          {
+            modelId: "gemini-2.5-flash",
+            timeoutMs: 45000,
+            failurePhase: "response_parsing",
+            attempt: 1,
+            retryCount: 0,
+            finishReason: "MAX_TOKENS",
+            providerReason:
+              "Gemini candidate text was not valid JSON (finish reason: MAX_TOKENS)"
+          }
+        )
+      )
+
+      try {
+        const response = await POST({
+          json: jest.fn().mockResolvedValue(geminiRequestBody)
+        } as unknown as Request)
+        expect(response.status).toBe(502)
+        const json = await response.json()
+        expect(json.diagnostics).toMatchObject({
+          failurePhase: "response_parsing",
+          finishReason: "MAX_TOKENS"
+        })
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+  })
 })

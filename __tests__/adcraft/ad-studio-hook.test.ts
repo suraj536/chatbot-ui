@@ -5,6 +5,7 @@ import {
   validateConfigStep1,
   validateConfigStep2,
   validateImageFile,
+  CLIENT_COPY_REQUEST_TIMEOUT_MS,
   MAX_FILE_SIZE_BYTES,
   ALLOWED_IMAGE_TYPES,
   initialStudioConfig,
@@ -1227,6 +1228,159 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       })
 
       expect(result.current.copyGenerationErrorDetails?.failurePhase).toBeUndefined()
+    })
+
+    it("enforces client-side copy timeout guard past server deadline, recovers generating state, and never overrides timely server errors", async () => {
+      jest.useFakeTimers()
+      try {
+        const { result, unmount } = renderHook(() =>
+          useAdStudio({
+            copyProvider: "gemini",
+            copyModel: "gemini-2.5-flash",
+            config: {
+              ...initialStudioConfig,
+              productName: "Aura Noise-Cancelling Headphones",
+              productDescription:
+                "Studio-grade wireless headphones with adaptive ANC."
+            }
+          })
+        )
+
+        // 1. Server returns 504 TIMEOUT before client timeout -> server diagnostics win cleanly and timer cleans up
+        global.fetch = jest.fn().mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              setTimeout(() => {
+                resolve({
+                  ok: false,
+                  status: 504,
+                  headers: new Headers({ "X-Request-Id": "req-server-45s" }),
+                  json: async () => ({
+                    code: "TIMEOUT",
+                    message:
+                      "Gemini API request timed out after 45 seconds. Please try again.",
+                    diagnostics: {
+                      modelId: "gemini-2.5-flash",
+                      timeoutMs: 45000,
+                      failurePhase: "fetch",
+                      attempt: 1,
+                      retryCount: 0,
+                      finishReason: "MAX_TOKENS"
+                    }
+                  })
+                })
+              }, 45000)
+            })
+        ) as any
+
+        let serverPromise!: Promise<boolean>
+        act(() => {
+          serverPromise = result.current.handleGenerateCopy("ws-123")
+        })
+        expect(result.current.isGeneratingCopy).toBe(true)
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(45000)
+          await serverPromise
+        })
+
+        expect(result.current.isGeneratingCopy).toBe(false)
+        expect(result.current.copyGenerationErrorDetails).toMatchObject({
+          code: "TIMEOUT",
+          requestId: "req-server-45s",
+          failurePhase: "fetch",
+          finishReason: "MAX_TOKENS"
+        })
+        expect(jest.getTimerCount()).toBe(0)
+
+        // 2. Unresponsive fetch exceeding CLIENT_COPY_REQUEST_TIMEOUT_MS aborts cleanly and resets state for retry
+        let abortedSignal: AbortSignal | undefined
+        global.fetch = jest.fn().mockImplementationOnce(
+          (_url: string, init: any) => {
+            abortedSignal = init?.signal
+            return new Promise(() => {})
+          }
+        ) as any
+
+        let clientTimeoutPromise!: Promise<boolean>
+        act(() => {
+          clientTimeoutPromise = result.current.handleGenerateCopy("ws-123")
+        })
+        expect(result.current.isGeneratingCopy).toBe(true)
+
+        await act(async () => {
+          await jest.advanceTimersByTimeAsync(CLIENT_COPY_REQUEST_TIMEOUT_MS)
+          await clientTimeoutPromise
+        })
+
+        expect(abortedSignal?.aborted).toBe(true)
+        expect(result.current.isGeneratingCopy).toBe(false)
+        expect(result.current.copyGenerationErrorDetails).toEqual({
+          message:
+            "Copy generation timed out after 65 seconds waiting for the server response. Please try again or switch providers.",
+          code: "CLIENT_TIMEOUT",
+          provider: "gemini",
+          modelId: "gemini-2.5-flash",
+          timeoutMs: CLIENT_COPY_REQUEST_TIMEOUT_MS
+        })
+        expect(jest.getTimerCount()).toBe(0)
+
+        // 3. After client timeout recovery, a subsequent retry succeeds
+        global.fetch = jest.fn().mockResolvedValueOnce({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "X-Request-Id": "req-retry-ok" }),
+          json: async () => ({
+            success: true,
+            data: {
+              copy: {
+                headline: "Pure Silence Anywhere",
+                primaryText: "Experience studio clarity with 40-hour wireless comfort.",
+                description: "Adaptive wireless noise cancelling headphones.",
+                callToAction: "Shop Now",
+                visualDirection: "Clean floating product spotlight",
+                backgroundPrompt:
+                  "Dark brushed slate backdrop with soft studio rim light, no text",
+                suggestedLayout: {
+                  textPlacement: "top",
+                  productPlacement: "center",
+                  colorPaletteSuggestion: ["#111827", "#F9FAFB", "#3B82F6"]
+                }
+              },
+              metadata: {
+                provider: "gemini",
+                model: "gemini-2.5-flash",
+                source: "ai"
+              }
+            }
+          })
+        }) as any
+
+        let ok = false
+        await act(async () => {
+          ok = await result.current.handleGenerateCopy("ws-123")
+        })
+        expect(ok).toBe(true)
+        expect(result.current.isGeneratingCopy).toBe(false)
+        expect(jest.getTimerCount()).toBe(0)
+
+        // 4. Unmounting mid-flight aborts active fetch and cleans timer without leaking
+        let unmountSignal: AbortSignal | undefined
+        global.fetch = jest.fn().mockImplementationOnce(
+          (_url: string, init: any) => {
+            unmountSignal = init?.signal
+            return new Promise(() => {})
+          }
+        ) as any
+        act(() => {
+          void result.current.handleGenerateCopy("ws-123")
+        })
+        unmount()
+        expect(unmountSignal?.aborted).toBe(true)
+        expect(jest.getTimerCount()).toBe(0)
+      } finally {
+        jest.useRealTimers()
+      }
     })
 
     it("defaults Studio copy provider to Cloudflare Workers AI and supports explicit provider switching without losing Step 1 state", () => {
@@ -2613,6 +2767,35 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(onGenerateCopy).toHaveBeenCalledWith()
       expect(getByText("Use Primary: Cloudflare AI")).toBeTruthy()
       expect(getByText("Use Template Draft (Non-AI)")).toBeTruthy()
+    })
+
+    it("surfaces safe finishReason in CopyStep banner when present on schema/parse diagnostics", () => {
+      const { getByText } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          copyModel: "gemini-2.5-flash",
+          copyGenerationError:
+            "Gemini returned an invalid or unparseable response. Please try again.",
+          copyGenerationErrorDetails: {
+            message:
+              "Gemini returned an invalid or unparseable response. Please try again.",
+            code: "MALFORMED_AI_RESPONSE",
+            requestId: "req-gem-finish-ui",
+            status: 502,
+            provider: "gemini",
+            modelId: "gemini-2.5-flash",
+            failurePhase: "response_parsing",
+            finishReason: "MAX_TOKENS"
+          }
+        })
+      )
+
+      expect(
+        getByText(
+          "Provider: Google Gemini. Model: gemini-2.5-flash. Error: MALFORMED_AI_RESPONSE. Phase: response_parsing. Finish Reason: MAX_TOKENS. Request ID: req-gem-finish-ui"
+        )
+      ).toBeTruthy()
     })
   })
 })

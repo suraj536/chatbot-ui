@@ -89,6 +89,7 @@ export const DEFAULT_VISUAL_PROVIDER: VisualProvider = "stability"
 export const DEFAULT_VISUAL_MODEL: SupportedVisualModel = "stability-image-ultra"
 export const MAX_BACKGROUND_HISTORY = 6
 export const MAX_STABILITY_SEED = 4294967295
+export const CLIENT_COPY_REQUEST_TIMEOUT_MS = 65000
 export const RASTER_IMAGE_DATA_URL_REGEX =
   /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/i
 
@@ -192,6 +193,7 @@ export interface CopyGenerationErrorDetails {
   upstreamStatus?: number
   providerErrorCode?: number | string
   providerReason?: string
+  finishReason?: string
   retryCount?: number
   retryAfterSeconds?: number
   modelId?: string
@@ -784,6 +786,8 @@ export function useAdStudio(
   const logoSelectionSeqRef = useRef<number>(0)
   const copyGenerationSeqRef = useRef<number>(0)
   const isGeneratingCopyRef = useRef<boolean>(false)
+  const copyAbortControllerRef = useRef<AbortController | null>(null)
+  const copyTimeoutIdRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const generatedCopyRef = useRef<GeneratedAdCopy | null>(
     initialState?.generatedCopy ?? null
   )
@@ -818,6 +822,14 @@ export function useAdStudio(
       isGeneratingCopyRef.current = false
       isGeneratingVisualRef.current = false
       isExportingRef.current = false
+      if (copyTimeoutIdRef.current !== null) {
+        clearTimeout(copyTimeoutIdRef.current)
+        copyTimeoutIdRef.current = null
+      }
+      if (copyAbortControllerRef.current) {
+        copyAbortControllerRef.current.abort()
+        copyAbortControllerRef.current = null
+      }
       if (visualAbortControllerRef.current) {
         visualAbortControllerRef.current.abort()
         visualAbortControllerRef.current = null
@@ -1164,6 +1176,13 @@ export function useAdStudio(
       clearCopyErrorState()
       setNavigationError(null)
 
+      const controller =
+        typeof AbortController !== "undefined" ? new AbortController() : null
+      copyAbortControllerRef.current = controller
+      let clientTimedOut = false
+      let clientTimeoutId: ReturnType<typeof setTimeout> | null = null
+      let abortListener: (() => void) | null = null
+
       try {
         const payload: Record<string, any> = {
           provider: targetProvider,
@@ -1200,11 +1219,39 @@ export function useAdStudio(
           payload.workspaceId = workspaceId
         }
 
-        const res = await fetch("/api/adcraft/generate-copy", {
+        const abortPromise =
+          controller !== null
+            ? new Promise<never>((_resolve, reject) => {
+                abortListener = () => {
+                  const abortErr = new Error("The operation was aborted.")
+                  abortErr.name = "AbortError"
+                  reject(abortErr)
+                }
+                if (controller.signal.aborted) {
+                  abortListener()
+                  return
+                }
+                controller.signal.addEventListener("abort", abortListener, {
+                  once: true
+                })
+                clientTimeoutId = setTimeout(() => {
+                  clientTimedOut = true
+                  controller.abort()
+                }, CLIENT_COPY_REQUEST_TIMEOUT_MS)
+                copyTimeoutIdRef.current = clientTimeoutId
+              })
+            : null
+
+        const fetchPromise = fetch("/api/adcraft/generate-copy", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
+          body: JSON.stringify(payload),
+          ...(controller ? { signal: controller.signal } : {})
         })
+
+        const res = abortPromise
+          ? await Promise.race([fetchPromise, abortPromise])
+          : await fetchPromise
 
         // Guard against superseded requests
         if (seq !== copyGenerationSeqRef.current) {
@@ -1213,8 +1260,14 @@ export function useAdStudio(
 
         let data: any = null
         try {
-          data = await res.json()
-        } catch {
+          const jsonPromise = res.json()
+          data = abortPromise
+            ? await Promise.race([jsonPromise, abortPromise])
+            : await jsonPromise
+        } catch (jsonErr: any) {
+          if (clientTimedOut || jsonErr?.name === "AbortError") {
+            throw jsonErr
+          }
           data = null
         }
 
@@ -1253,6 +1306,9 @@ export function useAdStudio(
               ? sanitizeClientErrorMessage(rawDiagnostics.providerReason, "") ||
                 undefined
               : undefined
+          const finishReason = sanitizeClientDiagnosticToken(
+            rawDiagnostics?.finishReason
+          )
           const retryCount =
             typeof rawDiagnostics?.retryCount === "number" &&
             Number.isInteger(rawDiagnostics.retryCount) &&
@@ -1308,6 +1364,7 @@ export function useAdStudio(
             ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
             ...(providerErrorCode !== undefined ? { providerErrorCode } : {}),
             ...(providerReason ? { providerReason } : {}),
+            ...(finishReason ? { finishReason } : {}),
             ...(retryCount !== undefined ? { retryCount } : {}),
             ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
             ...(modelId ? { modelId } : {}),
@@ -1380,6 +1437,33 @@ export function useAdStudio(
         if (seq !== copyGenerationSeqRef.current) {
           return false
         }
+        if (clientTimedOut) {
+          const timeoutSeconds = Math.max(
+            1,
+            Math.round(CLIENT_COPY_REQUEST_TIMEOUT_MS / 1000)
+          )
+          const timeoutMsg = `Copy generation timed out after ${timeoutSeconds} seconds waiting for the server response. Please try again or switch providers.`
+          setCopyGenerationError(timeoutMsg)
+          setCopyGenerationErrorDetails({
+            message: timeoutMsg,
+            code: "CLIENT_TIMEOUT",
+            provider: targetProvider,
+            modelId: targetModel,
+            timeoutMs: CLIENT_COPY_REQUEST_TIMEOUT_MS
+          })
+          return false
+        }
+        if (err?.name === "AbortError") {
+          const cancelMsg = "Copy generation request was cancelled."
+          setCopyGenerationError(cancelMsg)
+          setCopyGenerationErrorDetails({
+            message: cancelMsg,
+            code: "REQUEST_ABORTED",
+            provider: targetProvider,
+            modelId: targetModel
+          })
+          return false
+        }
         const msg = sanitizeClientErrorMessage(
           err?.message,
           "Network error while generating ad copy"
@@ -1392,6 +1476,18 @@ export function useAdStudio(
         })
         return false
       } finally {
+        if (clientTimeoutId !== null) {
+          clearTimeout(clientTimeoutId)
+          if (copyTimeoutIdRef.current === clientTimeoutId) {
+            copyTimeoutIdRef.current = null
+          }
+        }
+        if (controller !== null && abortListener !== null) {
+          controller.signal.removeEventListener("abort", abortListener)
+        }
+        if (copyAbortControllerRef.current === controller) {
+          copyAbortControllerRef.current = null
+        }
         if (seq === copyGenerationSeqRef.current) {
           isGeneratingCopyRef.current = false
           setIsGeneratingCopy(false)
