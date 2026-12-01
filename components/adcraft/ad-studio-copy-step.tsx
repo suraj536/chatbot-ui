@@ -149,6 +149,9 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     activeModelOptions[0]
   const providerDisplayName = getCopyProviderDisplayName(activeProvider)
 
+  const formatDurationLabel = (ms: number) =>
+    ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`
+
   const renderCopyErrorBanner = (title: string) => {
     if (!copyGenerationError) return null
     const errorCode = copyGenerationErrorDetails?.code
@@ -158,6 +161,12 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     const providerErrorCode = copyGenerationErrorDetails?.providerErrorCode
     const providerReason = copyGenerationErrorDetails?.providerReason
     const retryCount = copyGenerationErrorDetails?.retryCount
+    const modelId = copyGenerationErrorDetails?.modelId
+    const timeoutMs = copyGenerationErrorDetails?.timeoutMs
+    const failurePhase = copyGenerationErrorDetails?.failurePhase
+    const attempt = copyGenerationErrorDetails?.attempt
+    const headersDurationMs = copyGenerationErrorDetails?.headersDurationMs
+    const streamDurationMs = copyGenerationErrorDetails?.streamDurationMs
     const displayMessage =
       errorCode === "UPSTREAM_SERVICE_UNAVAILABLE" &&
       copyGenerationError ===
@@ -166,7 +175,19 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
         : copyGenerationError
     const diagnosticParts = [
       `Provider: ${getCopyProviderDisplayName(failedProvider)}`,
+      modelId ? `Model: ${modelId}` : null,
       errorCode ? `Error: ${errorCode}` : null,
+      failurePhase ? `Phase: ${failurePhase}` : null,
+      typeof timeoutMs === "number"
+        ? `Timeout: ${formatDurationLabel(timeoutMs)}`
+        : null,
+      typeof attempt === "number" ? `Attempt: ${attempt}` : null,
+      typeof headersDurationMs === "number"
+        ? `Headers: ${headersDurationMs}ms`
+        : null,
+      typeof streamDurationMs === "number"
+        ? `Stream: ${streamDurationMs}ms`
+        : null,
       typeof upstreamStatus === "number" ? `Upstream HTTP: ${upstreamStatus}` : null,
       providerErrorCode !== undefined && providerErrorCode !== null
         ? `Provider Code: ${providerErrorCode}`

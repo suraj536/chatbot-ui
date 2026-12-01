@@ -1,6 +1,7 @@
 import {
   AdCopyGenerationError,
   createCorrelationId,
+  GeminiRequestPhase,
   sanitizeDiagnosticText
 } from "@/lib/server/adcraft/generate-ad-copy"
 import { generateStudioAdCopy } from "@/lib/server/adcraft/generate-studio-copy"
@@ -20,6 +21,16 @@ import { cookies } from "next/headers"
 import { NextResponse } from "next/server"
 
 export const runtime = "edge"
+
+const ALLOWED_FAILURE_PHASES = new Set<GeminiRequestPhase>([
+  "request_preparation",
+  "fetch",
+  "response_headers",
+  "response_stream",
+  "response_parsing",
+  "retry",
+  "completed"
+])
 
 function jsonWithRequestId(body: any, status: number, requestId: string) {
   return NextResponse.json(body, {
@@ -266,15 +277,59 @@ export async function POST(request: Request) {
             stripUrls: true
           })
         : undefined
+      const safeProviderErrorCode =
+        typeof error.diagnostics?.providerErrorCode === "number" &&
+        Number.isFinite(error.diagnostics.providerErrorCode)
+          ? error.diagnostics.providerErrorCode
+          : typeof error.diagnostics?.providerErrorCode === "string"
+            ? sanitizeDiagnosticText(error.diagnostics.providerErrorCode, {
+                secrets: activeSecrets,
+                maxLength: 64,
+                stripUrls: true
+              })
+            : undefined
+      const safeFailurePhase =
+        typeof error.diagnostics?.failurePhase === "string" &&
+        ALLOWED_FAILURE_PHASES.has(error.diagnostics.failurePhase)
+          ? error.diagnostics.failurePhase
+          : undefined
+      const safeDiagnosticsModelId = error.diagnostics?.modelId
+        ? sanitizeDiagnosticText(error.diagnostics.modelId, {
+            secrets: activeSecrets,
+            maxLength: 100,
+            stripUrls: true
+          }) || modelId
+        : modelId
 
       const safeDiagnostics = error.diagnostics
         ? {
+            ...(safeDiagnosticsModelId ? { modelId: safeDiagnosticsModelId } : {}),
+            ...(typeof error.diagnostics.timeoutMs === "number" &&
+            Number.isFinite(error.diagnostics.timeoutMs) &&
+            error.diagnostics.timeoutMs > 0
+              ? { timeoutMs: error.diagnostics.timeoutMs }
+              : {}),
+            ...(safeFailurePhase ? { failurePhase: safeFailurePhase } : {}),
+            ...(typeof error.diagnostics.attempt === "number" &&
+            Number.isFinite(error.diagnostics.attempt) &&
+            error.diagnostics.attempt >= 1
+              ? { attempt: error.diagnostics.attempt }
+              : {}),
+            ...(typeof error.diagnostics.headersDurationMs === "number" &&
+            Number.isFinite(error.diagnostics.headersDurationMs) &&
+            error.diagnostics.headersDurationMs >= 0
+              ? { headersDurationMs: error.diagnostics.headersDurationMs }
+              : {}),
+            ...(typeof error.diagnostics.streamDurationMs === "number" &&
+            Number.isFinite(error.diagnostics.streamDurationMs) &&
+            error.diagnostics.streamDurationMs >= 0
+              ? { streamDurationMs: error.diagnostics.streamDurationMs }
+              : {}),
             ...(typeof error.diagnostics.upstreamStatus === "number"
               ? { upstreamStatus: error.diagnostics.upstreamStatus }
               : {}),
-            ...(error.diagnostics.providerErrorCode !== undefined &&
-            error.diagnostics.providerErrorCode !== null
-              ? { providerErrorCode: error.diagnostics.providerErrorCode }
+            ...(safeProviderErrorCode !== undefined
+              ? { providerErrorCode: safeProviderErrorCode }
               : {}),
             ...(safeProviderReason ? { providerReason: safeProviderReason } : {}),
             ...(typeof error.diagnostics.retryCount === "number"
@@ -282,8 +337,7 @@ export async function POST(request: Request) {
               : {}),
             ...(typeof error.diagnostics.retryAfterSeconds === "number"
               ? { retryAfterSeconds: error.diagnostics.retryAfterSeconds }
-              : {}),
-            ...(modelId ? { modelId } : {})
+              : {})
           }
         : undefined
 
@@ -297,11 +351,29 @@ export async function POST(request: Request) {
         errorName: error.name,
         status: error.status,
         code: error.code,
+        ...(safeDiagnostics?.failurePhase !== undefined
+          ? { failurePhase: safeDiagnostics.failurePhase }
+          : {}),
+        ...(safeDiagnostics?.timeoutMs !== undefined
+          ? { timeoutMs: safeDiagnostics.timeoutMs }
+          : {}),
+        ...(safeDiagnostics?.attempt !== undefined
+          ? { attempt: safeDiagnostics.attempt }
+          : {}),
+        ...(safeDiagnostics?.headersDurationMs !== undefined
+          ? { headersDurationMs: safeDiagnostics.headersDurationMs }
+          : {}),
+        ...(safeDiagnostics?.streamDurationMs !== undefined
+          ? { streamDurationMs: safeDiagnostics.streamDurationMs }
+          : {}),
         ...(safeDiagnostics?.upstreamStatus !== undefined
           ? { upstreamStatus: safeDiagnostics.upstreamStatus }
           : {}),
         ...(safeDiagnostics?.providerErrorCode !== undefined
-          ? { cfErrorCode: safeDiagnostics.providerErrorCode }
+          ? {
+              cfErrorCode: safeDiagnostics.providerErrorCode,
+              providerErrorCode: safeDiagnostics.providerErrorCode
+            }
           : {}),
         ...(safeDiagnostics?.retryCount !== undefined
           ? { retryCount: safeDiagnostics.retryCount }

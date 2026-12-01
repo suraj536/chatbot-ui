@@ -2453,4 +2453,464 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       }
     })
   })
+
+  // ==========================================================================
+  // 11. GEMINI TIMEOUT DIAGNOSTICS & FAILURE VISIBILITY TESTS (CHECKPOINT G2)
+  // ==========================================================================
+  describe("Checkpoint G2 — Gemini Timeout Diagnostics & Failure Visibility", () => {
+    const diagnosticKey = "AIzaSyG2SecretDiagKey_999"
+
+    function createSimpleHangingSseBody(chunks: string[]) {
+      let idx = 0
+      const cancel = jest.fn(async () => {})
+      const releaseLock = jest.fn()
+      return {
+        cancel,
+        releaseLock,
+        body: {
+          getReader: () => ({
+            read: jest.fn(async () => {
+              if (idx < chunks.length) {
+                return {
+                  done: false,
+                  value: Uint8Array.from(Buffer.from(chunks[idx++], "utf-8"))
+                }
+              }
+              return await new Promise<any>(() => {})
+            }),
+            cancel,
+            releaseLock
+          })
+        }
+      }
+    }
+
+    it("attaches failurePhase 'fetch' and omits unreached header/stream timings on fetch timeout", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const mockFetch = jest.fn().mockImplementation(
+        (_url: string, init: any) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener(
+              "abort",
+              () => reject(Object.assign(new Error("The operation was aborted"), { name: "AbortError" })),
+              { once: true }
+            )
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-fetch-timeout",
+          fetchFn: mockFetch as any
+        })
+
+        let capturedErr: any
+        const expectPromise = promise.catch(err => {
+          capturedErr = err
+        })
+
+        await jest.advanceTimersByTimeAsync(DEFAULT_GEMINI_TIMEOUT_MS)
+        await expectPromise
+
+        expect(capturedErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(capturedErr.status).toBe(504)
+        expect(capturedErr.code).toBe("TIMEOUT")
+        expect(capturedErr.diagnostics).toEqual({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 45000,
+          failurePhase: "fetch",
+          attempt: 1,
+          retryCount: 0,
+          providerReason: "Timed out waiting for Gemini API response headers"
+        })
+        expect(capturedErr.diagnostics.headersDurationMs).toBeUndefined()
+        expect(capturedErr.diagnostics.streamDurationMs).toBeUndefined()
+        expect(capturedErr.diagnostics.upstreamStatus).toBeUndefined()
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-g2-fetch-timeout",
+            modelId: "gemini-2.5-flash",
+            timeoutMs: 45000,
+            phase: "fetch",
+            failurePhase: "fetch",
+            attempt: 1
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("attaches failurePhase 'response_stream' with headersDurationMs and streamDurationMs on SSE stream timeout", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const hangingStream = createSimpleHangingSseBody([
+        `data: ${JSON.stringify({
+          candidates: [{ content: { parts: [{ thought: true, text: "thinking" }] } }]
+        })}\n\n`
+      ])
+      const mockFetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers({ "content-type": "text/event-stream" }),
+                body: hangingStream.body
+              })
+            }, 350)
+          })
+      )
+
+      try {
+        const promise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          modelId: "gemini-2.5-pro",
+          requestId: "req-g2-stream-timeout",
+          timeoutMs: 12000,
+          fetchFn: mockFetch as any
+        })
+
+        let capturedErr: any
+        const expectPromise = promise.catch(err => {
+          capturedErr = err
+        })
+
+        await jest.advanceTimersByTimeAsync(12000)
+        await expectPromise
+
+        expect(capturedErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(capturedErr.status).toBe(504)
+        expect(capturedErr.code).toBe("TIMEOUT")
+        expect(capturedErr.diagnostics).toEqual({
+          modelId: "gemini-2.5-pro",
+          timeoutMs: 12000,
+          failurePhase: "response_stream",
+          attempt: 1,
+          retryCount: 0,
+          headersDurationMs: 350,
+          streamDurationMs: 11650,
+          upstreamStatus: 200,
+          providerReason: "Timed out while streaming Gemini response"
+        })
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCraft Gemini timeout:",
+          expect.objectContaining({
+            requestId: "req-g2-stream-timeout",
+            phase: "response_body",
+            failurePhase: "response_stream",
+            headersDurationMs: 350,
+            streamDurationMs: 11650
+          })
+        )
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("attaches failurePhase 'retry' when timeout expires during retry backoff", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const randomSpy = jest.spyOn(Math, "random").mockReturnValue(1)
+      let nowSpy: jest.SpyInstance | undefined
+
+      try {
+        const startedFakeNow = Date.now()
+        let nowSpy: jest.SpyInstance | undefined
+        const retryBackoffFetch = jest.fn().mockImplementation(
+          (_url: string, init: any) =>
+            new Promise((resolve, reject) => {
+              const timer = setTimeout(() => {
+                resolve({
+                  ok: false,
+                  status: 503,
+                  statusText: "Service Unavailable",
+                  text: async () => {
+                    nowSpy = jest
+                      .spyOn(Date, "now")
+                      .mockReturnValueOnce(startedFakeNow + 4700)
+                      .mockReturnValueOnce(startedFakeNow)
+                    return JSON.stringify({
+                      error: {
+                        status: "UNAVAILABLE",
+                        message: `Cluster busy at https://generativelanguage.googleapis.com?key=${diagnosticKey}`
+                      }
+                    })
+                  }
+                })
+              }, 4700)
+              init?.signal?.addEventListener?.(
+                "abort",
+                () => {
+                  clearTimeout(timer)
+                  reject(
+                    Object.assign(new Error("Aborted"), { name: "AbortError" })
+                  )
+                },
+                { once: true }
+              )
+            })
+        )
+
+        const backoffPromise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-retry-backoff-timeout",
+          timeoutMs: 5000,
+          fetchFn: retryBackoffFetch as any
+        })
+
+        let retryBackoffErr: any
+        const backoffCatch = backoffPromise.catch(err => {
+          retryBackoffErr = err
+        })
+
+        await jest.advanceTimersByTimeAsync(4750)
+        nowSpy?.mockRestore()
+        await jest.advanceTimersByTimeAsync(300)
+        await backoffCatch
+
+        expect(retryBackoffErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(retryBackoffErr.status).toBe(504)
+        expect(retryBackoffErr.code).toBe("TIMEOUT")
+        expect(retryBackoffErr.diagnostics).toMatchObject({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 5000,
+          failurePhase: "retry",
+          attempt: 1,
+          retryCount: 0,
+          upstreamStatus: 503,
+          providerErrorCode: "UNAVAILABLE",
+          headersDurationMs: expect.any(Number)
+        })
+        expect(retryBackoffErr.diagnostics.providerReason).toContain(
+          "Timed out during retry backoff"
+        )
+        expect(retryBackoffErr.diagnostics.providerReason).not.toContain(
+          diagnosticKey
+        )
+        expect(retryBackoffErr.diagnostics.providerReason).not.toContain(
+          "generativelanguage.googleapis.com"
+        )
+      } finally {
+        nowSpy?.mockRestore()
+        randomSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("tracks attempt and retryCount accurately when retry attempt stalls in fetch", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const randomSpy = jest.spyOn(Math, "random").mockReturnValue(1)
+
+      try {
+        const attempt2StallFetch = jest
+          .fn()
+          .mockResolvedValueOnce({
+            ok: false,
+            status: 503,
+            statusText: "Service Unavailable",
+            text: async () =>
+              JSON.stringify({
+                error: { status: "UNAVAILABLE", message: "Temporary outage" }
+              })
+          })
+          .mockImplementationOnce(
+            (_url: string, init: any) =>
+              new Promise((_resolve, reject) => {
+                init.signal.addEventListener(
+                  "abort",
+                  () =>
+                    reject(
+                      Object.assign(new Error("Aborted"), { name: "AbortError" })
+                    ),
+                  { once: true }
+                )
+              })
+          )
+
+        const retryFetchPromise = generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-attempt2-fetch-timeout",
+          timeoutMs: 5500,
+          fetchFn: attempt2StallFetch as any
+        })
+
+        let retryFetchErr: any
+        const retryFetchCatch = retryFetchPromise.catch(err => {
+          retryFetchErr = err
+        })
+
+        await jest.advanceTimersByTimeAsync(5500)
+        await retryFetchCatch
+
+        expect(retryFetchErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(retryFetchErr.code).toBe("TIMEOUT")
+        expect(retryFetchErr.diagnostics).toEqual({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 5500,
+          failurePhase: "fetch",
+          attempt: 2,
+          retryCount: 1,
+          providerReason: "Timed out waiting for Gemini API response headers"
+        })
+        expect(retryFetchErr.diagnostics.headersDurationMs).toBeUndefined()
+      } finally {
+        randomSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("attaches sanitized upstream HTTP/SSE error diagnostics and preserves failurePhase 'response_parsing'", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        // 1. Upstream HTTP 429 with leaking key, URL, and prompt text
+        const http429Fetch = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          text: async () =>
+            JSON.stringify({
+              error: {
+                status: "RESOURCE_EXHAUSTED",
+                message: `Quota exceeded calling https://generativelanguage.googleapis.com?key=${diagnosticKey} for ${validRequest.productDescription}`
+              }
+            })
+        })
+
+        let http429Err: any
+        await generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-http-429",
+          fetchFn: http429Fetch as any
+        }).catch(err => {
+          http429Err = err
+        })
+
+        expect(http429Err).toBeInstanceOf(AdCopyGenerationError)
+        expect(http429Err.status).toBe(429)
+        expect(http429Err.code).toBe("RATE_LIMIT_EXCEEDED")
+        expect(http429Err.diagnostics).toMatchObject({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 45000,
+          failurePhase: "response_headers",
+          attempt: 1,
+          retryCount: 0,
+          upstreamStatus: 429,
+          providerErrorCode: "RESOURCE_EXHAUSTED"
+        })
+        expect(http429Err.diagnostics.providerReason).not.toContain(diagnosticKey)
+        expect(http429Err.diagnostics.providerReason).not.toContain(
+          "generativelanguage.googleapis.com"
+        )
+        expect(http429Err.diagnostics.providerReason).not.toContain(
+          validRequest.productDescription
+        )
+
+        // 2. SSE stream mid-response error event
+        const sseErrChunk = Uint8Array.from(
+          Buffer.from(
+            `data: ${JSON.stringify({
+              error: {
+                code: 400,
+                status: "INVALID_ARGUMENT",
+                message: "Invalid request payload"
+              }
+            })}\n\n`,
+            "utf-8"
+          )
+        )
+        let sent = false
+        const sseErrorFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "text/event-stream" }),
+          body: {
+            getReader: () => ({
+              read: jest.fn(async () => {
+                if (!sent) {
+                  sent = true
+                  return { done: false, value: sseErrChunk }
+                }
+                return { done: true, value: undefined }
+              }),
+              cancel: jest.fn(async () => {}),
+              releaseLock: jest.fn()
+            })
+          }
+        })
+
+        let sseErr: any
+        await generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-sse-err",
+          fetchFn: sseErrorFetch as any
+        }).catch(err => {
+          sseErr = err
+        })
+
+        expect(sseErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(sseErr.diagnostics).toMatchObject({
+          failurePhase: "response_stream",
+          upstreamStatus: 400,
+          providerErrorCode: "INVALID_ARGUMENT",
+          streamDurationMs: expect.any(Number),
+          headersDurationMs: expect.any(Number)
+        })
+
+        // 3. Invalid JSON / schema parse failure -> response_parsing
+        const badJsonFetch = jest.fn().mockResolvedValue({
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          text: async () =>
+            JSON.stringify({
+              candidates: [
+                {
+                  content: {
+                    parts: [{ text: "{ not-valid-json-response" }]
+                  }
+                }
+              ]
+            })
+        })
+
+        let parseErr: any
+        await generateAdvertisingCopy({
+          request: validRequest,
+          apiKey: diagnosticKey,
+          requestId: "req-g2-parse-err",
+          fetchFn: badJsonFetch as any
+        }).catch(err => {
+          parseErr = err
+        })
+
+        expect(parseErr).toBeInstanceOf(AdCopyGenerationError)
+        expect(parseErr.code).toBe("MALFORMED_AI_RESPONSE")
+        expect(parseErr.diagnostics).toMatchObject({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 45000,
+          failurePhase: "response_parsing",
+          attempt: 1,
+          retryCount: 0,
+          upstreamStatus: 200,
+          headersDurationMs: expect.any(Number),
+          streamDurationMs: expect.any(Number),
+          providerReason: "Gemini candidate text was not valid JSON"
+        })
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+  })
 })

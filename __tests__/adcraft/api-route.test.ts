@@ -1259,4 +1259,263 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
       }
     })
   })
+
+  describe("Checkpoint G2 — Gemini Timeout Diagnostics Propagation through POST Route", () => {
+    it("forwards safe Gemini fetch-timeout diagnostics and X-Request-Id cleanly without leaking secrets or URLs", async () => {
+      jest.useFakeTimers()
+      const actualModule = jest.requireActual(
+        "../../lib/server/adcraft/generate-ad-copy"
+      )
+      const originalFetch = global.fetch
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const sensitiveProfile = {
+        user_id: "user-123",
+        google_gemini_api_key: "AIzaSyRouteG2SecretKey_Fetch"
+      }
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: sensitiveProfile, error: null })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      global.fetch = jest.fn().mockImplementation(
+        (_url: string, init: any) =>
+          new Promise((_resolve, reject) => {
+            init.signal.addEventListener(
+              "abort",
+              () =>
+                reject(
+                  Object.assign(new Error("The operation was aborted"), {
+                    name: "AbortError"
+                  })
+                ),
+              { once: true }
+            )
+          })
+      ) as any
+
+      mockGenerateAdvertisingCopy.mockImplementationOnce(
+        actualModule.generateAdvertisingCopy
+      )
+
+      try {
+        const request = {
+          json: jest.fn().mockResolvedValue({
+            ...validRequestBody,
+            provider: "gemini"
+          })
+        } as unknown as Request
+
+        const responsePromise = POST(request)
+        await jest.advanceTimersByTimeAsync(45000)
+        const response = await responsePromise
+
+        expect(response.status).toBe(504)
+        const requestId = response.headers.get("X-Request-Id")
+        expect(requestId).toBeTruthy()
+
+        const json = await response.json()
+        expect(json).toEqual({
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 45 seconds. Please try again.",
+          diagnostics: {
+            modelId: "gemini-2.5-flash",
+            timeoutMs: 45000,
+            failurePhase: "fetch",
+            attempt: 1,
+            retryCount: 0,
+            providerReason: "Timed out waiting for Gemini API response headers"
+          }
+        })
+
+        expect(errorSpy).toHaveBeenCalledWith(
+          "AdCopyGenerationError:",
+          expect.objectContaining({
+            requestId,
+            provider: "Google Gemini",
+            modelId: "gemini-2.5-flash",
+            errorCategory: "TIMEOUT",
+            mappedStatus: 504,
+            failurePhase: "fetch",
+            timeoutMs: 45000,
+            attempt: 1
+          })
+        )
+
+        const serialized = JSON.stringify({ json, logs: errorSpy.mock.calls })
+        expect(serialized).not.toContain("AIzaSyRouteG2SecretKey_Fetch")
+        expect(serialized).not.toContain(validRequestBody.productDescription)
+      } finally {
+        global.fetch = originalFetch
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("forwards safe Gemini response_stream timeout and upstream HTTP diagnostics with headersDurationMs/streamDurationMs", async () => {
+      jest.useFakeTimers()
+      const actualModule = jest.requireActual(
+        "../../lib/server/adcraft/generate-ad-copy"
+      )
+      const originalFetch = global.fetch
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const sensitiveProfile = {
+        user_id: "user-123",
+        google_gemini_api_key: "AIzaSyRouteG2SecretKey_Stream"
+      }
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest
+            .fn()
+            .mockResolvedValue({ data: sensitiveProfile, error: null })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+      const cancel = jest.fn(async () => {})
+      const releaseLock = jest.fn()
+      const encoder = new TextEncoder()
+      let readOnce = false
+
+      global.fetch = jest.fn().mockImplementation(
+        () =>
+          new Promise(resolve => {
+            setTimeout(() => {
+              resolve({
+                ok: true,
+                status: 200,
+                headers: new Headers({ "content-type": "text/event-stream" }),
+                body: {
+                  getReader: () => ({
+                    read: jest.fn(async () => {
+                      if (!readOnce) {
+                        readOnce = true
+                        return {
+                          done: false,
+                          value: encoder.encode(
+                            `data: ${JSON.stringify({
+                              candidates: [
+                                {
+                                  content: {
+                                    parts: [{ thought: true, text: "thinking" }]
+                                  }
+                                }
+                              ]
+                            })}\n\n`
+                          )
+                        }
+                      }
+                      return await new Promise<any>(() => {})
+                    }),
+                    cancel,
+                    releaseLock
+                  })
+                }
+              })
+            }, 250)
+          })
+      ) as any
+
+      mockGenerateAdvertisingCopy.mockImplementationOnce(
+        actualModule.generateAdvertisingCopy
+      )
+
+      try {
+        const request = {
+          json: jest.fn().mockResolvedValue({
+            ...validRequestBody,
+            provider: "gemini",
+            model: "gemini-2.5-flash"
+          })
+        } as unknown as Request
+
+        const responsePromise = POST(request)
+        await jest.advanceTimersByTimeAsync(45000)
+        const response = await responsePromise
+
+        expect(response.status).toBe(504)
+        const json = await response.json()
+        expect(json.diagnostics).toEqual({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 45000,
+          failurePhase: "response_stream",
+          attempt: 1,
+          retryCount: 0,
+          headersDurationMs: 250,
+          streamDurationMs: 44750,
+          upstreamStatus: 200,
+          providerReason: "Timed out while streaming Gemini response"
+        })
+
+        // Also verify sanitized HTTP 429 diagnostics through route
+        global.fetch = jest.fn().mockResolvedValueOnce({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          text: async () =>
+            JSON.stringify({
+              error: {
+                status: "RESOURCE_EXHAUSTED",
+                message:
+                  "Rate limit hit on https://generativelanguage.googleapis.com?key=AIzaSyRouteG2SecretKey_Stream"
+              }
+            })
+        }) as any
+        mockGenerateAdvertisingCopy.mockImplementationOnce(
+          actualModule.generateAdvertisingCopy
+        )
+
+        const rateRes = await POST({
+          json: jest.fn().mockResolvedValue({
+            ...validRequestBody,
+            provider: "gemini"
+          })
+        } as unknown as Request)
+        expect(rateRes.status).toBe(429)
+        const rateJson = await rateRes.json()
+        expect(rateJson.diagnostics).toMatchObject({
+          modelId: "gemini-2.5-flash",
+          timeoutMs: 45000,
+          failurePhase: "response_headers",
+          attempt: 1,
+          retryCount: 0,
+          upstreamStatus: 429,
+          providerErrorCode: "RESOURCE_EXHAUSTED"
+        })
+        expect(rateJson.diagnostics.providerReason).not.toContain(
+          "AIzaSyRouteG2SecretKey_Stream"
+        )
+        expect(rateJson.diagnostics.providerReason).not.toContain(
+          "generativelanguage.googleapis.com"
+        )
+      } finally {
+        global.fetch = originalFetch
+        infoSpy.mockRestore()
+        errorSpy.mockRestore()
+      }
+    })
+  })
 })

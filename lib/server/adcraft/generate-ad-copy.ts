@@ -8,7 +8,22 @@ import {
   SupportedGeminiModel
 } from "@/types/adcraft"
 
+export type GeminiRequestPhase =
+  | "request_preparation"
+  | "fetch"
+  | "response_headers"
+  | "response_stream"
+  | "response_parsing"
+  | "retry"
+  | "completed"
+
 export interface AdCopyErrorDiagnostics {
+  modelId?: string
+  timeoutMs?: number
+  failurePhase?: GeminiRequestPhase
+  attempt?: number
+  headersDurationMs?: number
+  streamDurationMs?: number
   upstreamStatus?: number
   providerErrorCode?: number | string
   providerReason?: string
@@ -915,6 +930,76 @@ export async function generateAdvertisingCopy({
 }: GenerateAdCopyParams): Promise<GeneratedAdCopy> {
   const correlationId = requestId || createCorrelationId()
   const startedAt = Date.now()
+  const effectiveTimeoutMs = resolveGeminiTimeoutMs(timeoutMs)
+  const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000))
+  let currentPhase: GeminiRequestPhase = "request_preparation"
+  const diagnosticSecrets = [
+    apiKey,
+    request.productDescription,
+    request.productName
+  ]
+  const safeModelId = sanitizeDiagnosticText(modelId, {
+    secrets: diagnosticSecrets,
+    maxLength: 100,
+    stripUrls: true
+  })
+
+  const buildGeminiDiagnostics = (opts: {
+    failurePhase: GeminiRequestPhase
+    attempt?: number
+    headersDurationMs?: number
+    streamDurationMs?: number
+    upstreamStatus?: number
+    providerErrorCode?: number | string
+    rawProviderReason?: unknown
+  }): AdCopyErrorDiagnostics => {
+    const safeReason =
+      opts.rawProviderReason !== undefined
+        ? sanitizeDiagnosticText(String(opts.rawProviderReason), {
+            secrets: diagnosticSecrets,
+            maxLength: 180,
+            stripUrls: true
+          })
+        : undefined
+    const safeProviderErrorCode =
+      typeof opts.providerErrorCode === "number"
+        ? opts.providerErrorCode
+        : typeof opts.providerErrorCode === "string"
+          ? sanitizeDiagnosticText(opts.providerErrorCode, {
+              secrets: diagnosticSecrets,
+              maxLength: 64,
+              stripUrls: true
+            })
+          : undefined
+    const retryCount =
+      typeof opts.attempt === "number" && opts.attempt >= 1
+        ? opts.attempt - 1
+        : undefined
+
+    return {
+      ...(safeModelId ? { modelId: safeModelId } : {}),
+      timeoutMs: effectiveTimeoutMs,
+      failurePhase: opts.failurePhase,
+      ...(typeof opts.attempt === "number" ? { attempt: opts.attempt } : {}),
+      ...(typeof retryCount === "number" ? { retryCount } : {}),
+      ...(typeof opts.headersDurationMs === "number"
+        ? { headersDurationMs: opts.headersDurationMs }
+        : {}),
+      ...(typeof opts.streamDurationMs === "number"
+        ? { streamDurationMs: opts.streamDurationMs }
+        : {}),
+      ...(typeof opts.upstreamStatus === "number"
+        ? { upstreamStatus: opts.upstreamStatus }
+        : {}),
+      ...(safeProviderErrorCode !== undefined
+        ? { providerErrorCode: safeProviderErrorCode }
+        : {}),
+      ...(safeReason && safeReason !== "No details"
+        ? { providerReason: safeReason }
+        : {})
+    }
+  }
+
   const activeFetch =
     fetchFn ||
     (typeof fetch !== "undefined" ? fetch : (globalThis as any).fetch)
@@ -923,7 +1008,11 @@ export async function generateAdvertisingCopy({
     throw new AdCopyGenerationError(
       "Google Gemini API Key not found. Please configure it in your profile settings or environment variables.",
       400,
-      "MISSING_API_KEY"
+      "MISSING_API_KEY",
+      buildGeminiDiagnostics({
+        failurePhase: "request_preparation",
+        rawProviderReason: "Google Gemini API key is missing"
+      })
     )
   }
 
@@ -931,7 +1020,11 @@ export async function generateAdvertisingCopy({
     throw new AdCopyGenerationError(
       `Unsupported Gemini model '${modelId}'. Supported models are: ${SUPPORTED_GEMINI_MODELS.join(", ")}`,
       400,
-      "INVALID_MODEL"
+      "INVALID_MODEL",
+      buildGeminiDiagnostics({
+        failurePhase: "request_preparation",
+        rawProviderReason: "Unsupported Gemini model requested"
+      })
     )
   }
 
@@ -960,8 +1053,6 @@ export async function generateAdvertisingCopy({
 
   const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${modelId}:streamGenerateContent?alt=sse`
 
-  const effectiveTimeoutMs = resolveGeminiTimeoutMs(timeoutMs)
-  const timeoutSeconds = Math.max(1, Math.round(effectiveTimeoutMs / 1000))
   const deadlineAt = startedAt + effectiveTimeoutMs
   const controller = new AbortController()
   let timedOut = false
@@ -980,6 +1071,7 @@ export async function generateAdvertisingCopy({
     for (let attempt = 1; attempt <= GEMINI_TOTAL_ATTEMPTS; attempt++) {
       const attemptStartedAt = Date.now()
       if (timedOut || controller.signal.aborted || attemptStartedAt >= deadlineAt) {
+        currentPhase = attempt > 1 ? "retry" : "request_preparation"
         console.error("AdCraft Gemini timeout:", {
           requestId: correlationId,
           provider: GEMINI_PROVIDER_NAME,
@@ -993,15 +1085,25 @@ export async function generateAdvertisingCopy({
           attemptDurationMs: 0,
           timeoutMs: effectiveTimeoutMs,
           phase: "preflight",
+          failurePhase: currentPhase,
           errorName: "AbortError"
         })
         throw new AdCopyGenerationError(
           `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
           504,
-          "TIMEOUT"
+          "TIMEOUT",
+          buildGeminiDiagnostics({
+            failurePhase: currentPhase,
+            attempt,
+            rawProviderReason:
+              attempt > 1
+                ? "Timed out before starting retry attempt"
+                : "Timed out during request preparation"
+          })
         )
       }
 
+      currentPhase = "fetch"
       try {
         response = await activeFetch(endpoint, {
           method: "POST",
@@ -1030,12 +1132,19 @@ export async function generateAdvertisingCopy({
             attemptDurationMs,
             timeoutMs: effectiveTimeoutMs,
             phase: "fetch",
+            failurePhase: "fetch",
             errorName: typeof err?.name === "string" ? err.name : "AbortError"
           })
           throw new AdCopyGenerationError(
             `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
             504,
-            "TIMEOUT"
+            "TIMEOUT",
+            buildGeminiDiagnostics({
+              failurePhase: "fetch",
+              attempt,
+              rawProviderReason:
+                "Timed out waiting for Gemini API response headers"
+            })
           )
         }
 
@@ -1051,18 +1160,28 @@ export async function generateAdvertisingCopy({
           mappedStatus: 502,
           durationMs,
           attemptDurationMs,
+          failurePhase: "fetch",
           ...networkMeta
         })
 
         throw new AdCopyGenerationError(
           `Failed to connect to Google Gemini API: ${networkMeta.errorMessage}`,
           502,
-          "UPSTREAM_NETWORK_ERROR"
+          "UPSTREAM_NETWORK_ERROR",
+          buildGeminiDiagnostics({
+            failurePhase: "fetch",
+            attempt,
+            providerErrorCode: networkMeta.causeCode,
+            rawProviderReason: networkMeta.causeCode
+              ? `${networkMeta.errorName} (${networkMeta.causeCode}): ${networkMeta.errorMessage}`
+              : `${networkMeta.errorName}: ${networkMeta.errorMessage}`
+          })
         )
       }
 
       const headersReceivedAt = Date.now()
       const headersDurationMs = Math.max(0, headersReceivedAt - attemptStartedAt)
+      currentPhase = "response_headers"
 
       const handleUpstreamFailureOrRetry = async (failure: {
         upstreamStatus: number
@@ -1079,10 +1198,24 @@ export async function generateAdvertisingCopy({
         )
         const sanitizedProviderMessage =
           sanitizeDiagnosticText(failure.rawProviderMessage, {
-            secrets: [apiKey, request.productDescription, request.productName],
+            secrets: diagnosticSecrets,
             maxLength: 200,
             stripUrls: true
           }) || "No details"
+
+        const upstreamFailurePhase: GeminiRequestPhase =
+          failure.source === "sse_error"
+            ? "response_stream"
+            : "response_headers"
+        const upstreamErrorCode =
+          typeof failure.upstreamErrorStatus === "string" ||
+          typeof failure.upstreamErrorStatus === "number"
+            ? failure.upstreamErrorStatus
+            : undefined
+        const safeReason =
+          sanitizedProviderMessage !== "No details"
+            ? sanitizedProviderMessage
+            : failure.statusText
 
         const now = Date.now()
         const remainingBudgetMs = Math.max(0, deadlineAt - now)
@@ -1126,15 +1259,32 @@ export async function generateAdvertisingCopy({
             ? { bodyDurationMs: failure.bodyDurationMs }
             : {}),
           ...(failure.streamMetrics ? failure.streamMetrics : {}),
+          failurePhase: upstreamFailurePhase,
           errorName: "UpstreamHttpError",
           code,
           providerMessage: sanitizedProviderMessage
         })
 
         if (!willRetry) {
-          throw new AdCopyGenerationError(sanitizedMessage, status, code)
+          throw new AdCopyGenerationError(
+            sanitizedMessage,
+            status,
+            code,
+            buildGeminiDiagnostics({
+              failurePhase: upstreamFailurePhase,
+              attempt,
+              headersDurationMs,
+              ...(failure.streamMetrics?.streamDurationMs !== undefined
+                ? { streamDurationMs: failure.streamMetrics.streamDurationMs }
+                : {}),
+              upstreamStatus: failure.upstreamStatus,
+              providerErrorCode: upstreamErrorCode,
+              rawProviderReason: safeReason
+            })
+          )
         }
 
+        currentPhase = "retry"
         try {
           await sleepWithAbort(retryDelayMs, controller.signal)
         } catch (err: any) {
@@ -1154,12 +1304,26 @@ export async function generateAdvertisingCopy({
               headersDurationMs,
               timeoutMs: effectiveTimeoutMs,
               phase: "retry_backoff",
+              failurePhase: "retry",
               errorName: typeof err?.name === "string" ? err.name : "AbortError"
             })
             throw new AdCopyGenerationError(
               `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
               504,
-              "TIMEOUT"
+              "TIMEOUT",
+              buildGeminiDiagnostics({
+                failurePhase: "retry",
+                attempt,
+                headersDurationMs,
+                ...(failure.streamMetrics?.streamDurationMs !== undefined
+                  ? { streamDurationMs: failure.streamMetrics.streamDurationMs }
+                  : {}),
+                upstreamStatus: failure.upstreamStatus,
+                providerErrorCode: upstreamErrorCode,
+                rawProviderReason: safeReason
+                  ? `Timed out during retry backoff after upstream error: ${safeReason}`
+                  : "Timed out during retry backoff"
+              })
             )
           }
           throw err
@@ -1167,6 +1331,7 @@ export async function generateAdvertisingCopy({
       }
 
       if (!response.ok) {
+        currentPhase = "response_stream"
         let errorResponseText = ""
         try {
           errorResponseText = await readResponseTextWithAbort(
@@ -1194,12 +1359,22 @@ export async function generateAdvertisingCopy({
               bodyDurationMs,
               timeoutMs: effectiveTimeoutMs,
               phase: "response_body",
+              failurePhase: "response_stream",
               errorName: typeof err?.name === "string" ? err.name : "AbortError"
             })
             throw new AdCopyGenerationError(
               `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
               504,
-              "TIMEOUT"
+              "TIMEOUT",
+              buildGeminiDiagnostics({
+                failurePhase: "response_stream",
+                attempt,
+                headersDurationMs,
+                streamDurationMs: bodyDurationMs,
+                upstreamStatus: response?.status,
+                rawProviderReason:
+                  "Timed out while reading Gemini error response body"
+              })
             )
           }
 
@@ -1217,13 +1392,25 @@ export async function generateAdvertisingCopy({
             attemptDurationMs,
             headersDurationMs,
             bodyDurationMs,
+            failurePhase: "response_stream",
             ...networkMeta
           })
 
           throw new AdCopyGenerationError(
             `Failed to read response body from Google Gemini API: ${networkMeta.errorMessage}`,
             502,
-            "UPSTREAM_NETWORK_ERROR"
+            "UPSTREAM_NETWORK_ERROR",
+            buildGeminiDiagnostics({
+              failurePhase: "response_stream",
+              attempt,
+              headersDurationMs,
+              streamDurationMs: bodyDurationMs,
+              upstreamStatus: response?.status,
+              providerErrorCode: networkMeta.causeCode,
+              rawProviderReason: networkMeta.causeCode
+                ? `${networkMeta.errorName} (${networkMeta.causeCode}): ${networkMeta.errorMessage}`
+                : `${networkMeta.errorName}: ${networkMeta.errorMessage}`
+            })
           )
         }
 
@@ -1252,6 +1439,7 @@ export async function generateAdvertisingCopy({
         continue
       }
 
+      currentPhase = "response_stream"
       let parsedStream: GeminiParsedStreamResult
       try {
         parsedStream = await readAndParseSuccessStream(
@@ -1280,12 +1468,21 @@ export async function generateAdvertisingCopy({
             streamDurationMs,
             timeoutMs: effectiveTimeoutMs,
             phase: "response_body",
+            failurePhase: "response_stream",
             errorName: typeof err?.name === "string" ? err.name : "AbortError"
           })
           throw new AdCopyGenerationError(
             `Gemini API request timed out after ${timeoutSeconds} seconds. Please try again.`,
             504,
-            "TIMEOUT"
+            "TIMEOUT",
+            buildGeminiDiagnostics({
+              failurePhase: "response_stream",
+              attempt,
+              headersDurationMs,
+              streamDurationMs,
+              upstreamStatus: response?.status,
+              rawProviderReason: "Timed out while streaming Gemini response"
+            })
           )
         }
 
@@ -1303,13 +1500,25 @@ export async function generateAdvertisingCopy({
           attemptDurationMs,
           headersDurationMs,
           streamDurationMs,
+          failurePhase: "response_stream",
           ...networkMeta
         })
 
         throw new AdCopyGenerationError(
           `Failed to read response body from Google Gemini API: ${networkMeta.errorMessage}`,
           502,
-          "UPSTREAM_NETWORK_ERROR"
+          "UPSTREAM_NETWORK_ERROR",
+          buildGeminiDiagnostics({
+            failurePhase: "response_stream",
+            attempt,
+            headersDurationMs,
+            streamDurationMs,
+            upstreamStatus: response?.status,
+            providerErrorCode: networkMeta.causeCode,
+            rawProviderReason: networkMeta.causeCode
+              ? `${networkMeta.errorName} (${networkMeta.causeCode}): ${networkMeta.errorMessage}`
+              : `${networkMeta.errorName}: ${networkMeta.errorMessage}`
+          })
         )
       }
 
@@ -1338,6 +1547,8 @@ export async function generateAdvertisingCopy({
     clearTimeout(timeoutId)
   }
 
+  currentPhase = "response_parsing"
+
   if (successfulStream.hasMalformedPayload) {
     console.error("Gemini returned non-JSON response:", {
       requestId: correlationId,
@@ -1354,13 +1565,25 @@ export async function generateAdvertisingCopy({
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
       malformedErrorType: successfulStream.malformedErrorType,
+      failurePhase: "response_parsing",
       errorName: "MalformedResponseError",
       status: response.status
     })
     throw new AdCopyGenerationError(
       "Gemini returned an invalid or unparseable response. Please try again.",
       502,
-      "MALFORMED_AI_RESPONSE"
+      "MALFORMED_AI_RESPONSE",
+      buildGeminiDiagnostics({
+        failurePhase: "response_parsing",
+        attempt: successfulAttempt,
+        headersDurationMs: successfulHeadersDurationMs,
+        streamDurationMs: successfulStream.metrics.streamDurationMs,
+        upstreamStatus: response.status,
+        rawProviderReason:
+          successfulStream.malformedErrorType === "SSE_EVENT_JSON"
+            ? "Malformed SSE JSON event received from Gemini"
+            : "Malformed streaming payload received from Gemini"
+      })
     )
   }
 
@@ -1368,6 +1591,12 @@ export async function generateAdvertisingCopy({
 
   if (!rawCandidateText) {
     const blockReason = successfulStream.blockReason || "UNKNOWN"
+    const safeBlockReason =
+      sanitizeDiagnosticText(String(blockReason), {
+        secrets: diagnosticSecrets,
+        maxLength: 64,
+        stripUrls: true
+      }) || "UNKNOWN"
     console.error("Gemini returned no content candidate:", {
       requestId: correlationId,
       provider: GEMINI_PROVIDER_NAME,
@@ -1382,18 +1611,25 @@ export async function generateAdvertisingCopy({
       headersDurationMs: successfulHeadersDurationMs,
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
+      failurePhase: "response_parsing",
       errorName: "EmptyCandidateError",
-      blockReason:
-        sanitizeDiagnosticText(String(blockReason), {
-          secrets: [apiKey],
-          maxLength: 64,
-          stripUrls: true
-        }) || "UNKNOWN"
+      blockReason: safeBlockReason
     })
     throw new AdCopyGenerationError(
       `Gemini returned no content. Finish reason: ${blockReason}`,
       502,
-      "EMPTY_CANDIDATE"
+      "EMPTY_CANDIDATE",
+      buildGeminiDiagnostics({
+        failurePhase: "response_parsing",
+        attempt: successfulAttempt,
+        headersDurationMs: successfulHeadersDurationMs,
+        streamDurationMs: successfulStream.metrics.streamDurationMs,
+        upstreamStatus: response.status,
+        rawProviderReason:
+          safeBlockReason !== "UNKNOWN"
+            ? `Model returned no content (finish reason: ${safeBlockReason})`
+            : "Model returned no content candidate"
+      })
     )
   }
 
@@ -1405,6 +1641,10 @@ export async function generateAdvertisingCopy({
       err instanceof AdCopyGenerationError ? err.code : "MALFORMED_AI_RESPONSE"
     const mappedStatus =
       err instanceof AdCopyGenerationError ? err.status : 502
+    const errMessage =
+      err instanceof AdCopyGenerationError
+        ? err.message
+        : "Gemini returned an invalid or unparseable response. Please try again."
     console.error("AdCraft Gemini candidate JSON parse failed:", {
       requestId: correlationId,
       provider: GEMINI_PROVIDER_NAME,
@@ -1419,10 +1659,26 @@ export async function generateAdvertisingCopy({
       headersDurationMs: successfulHeadersDurationMs,
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
+      failurePhase: "response_parsing",
       errorName:
         typeof err?.name === "string" ? err.name : "AdCopyGenerationError"
     })
-    throw err
+    throw new AdCopyGenerationError(
+      errMessage,
+      mappedStatus,
+      errCategory,
+      buildGeminiDiagnostics({
+        failurePhase: "response_parsing",
+        attempt: successfulAttempt,
+        headersDurationMs: successfulHeadersDurationMs,
+        streamDurationMs: successfulStream.metrics.streamDurationMs,
+        upstreamStatus: response.status,
+        rawProviderReason:
+          errCategory === "EMPTY_RESPONSE"
+            ? "Empty candidate response received from Gemini"
+            : "Gemini candidate text was not valid JSON"
+      })
+    )
   }
 
   const validationResult = GeneratedAdCopySchema.safeParse(parsed)
@@ -1449,6 +1705,7 @@ export async function generateAdvertisingCopy({
       headersDurationMs: successfulHeadersDurationMs,
       ...successfulStream.metrics,
       streamMode: successfulStream.isSse ? "sse" : "json",
+      failurePhase: "response_parsing",
       errorName: "ZodValidationError",
       issueCount: failedFields.length,
       failedFields
@@ -1456,9 +1713,19 @@ export async function generateAdvertisingCopy({
     throw new AdCopyGenerationError(
       `Gemini response failed ad copy schema validation: ${issueSummary}`,
       502,
-      "SCHEMA_VALIDATION_ERROR"
+      "SCHEMA_VALIDATION_ERROR",
+      buildGeminiDiagnostics({
+        failurePhase: "response_parsing",
+        attempt: successfulAttempt,
+        headersDurationMs: successfulHeadersDurationMs,
+        streamDurationMs: successfulStream.metrics.streamDurationMs,
+        upstreamStatus: response.status,
+        rawProviderReason: `Schema validation failed (${failedFields.length} issue${failedFields.length === 1 ? "" : "s"})`
+      })
     )
   }
+
+  currentPhase = "completed"
 
   console.info("AdCraft Gemini copy completed:", {
     requestId: correlationId,
@@ -1472,7 +1739,8 @@ export async function generateAdvertisingCopy({
     attemptDurationMs: successfulAttemptDurationMs,
     headersDurationMs: successfulHeadersDurationMs,
     ...successfulStream.metrics,
-    streamMode: successfulStream.isSse ? "sse" : "json"
+    streamMode: successfulStream.isSse ? "sse" : "json",
+    phase: currentPhase
   })
 
   return validationResult.data

@@ -1148,6 +1148,87 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       })
     })
 
+    it("propagates and sanitizes Gemini timeout diagnostics (failurePhase, timeoutMs, attempt, durations) in useAdStudio", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio({
+          copyProvider: "gemini",
+          copyModel: "gemini-2.5-flash",
+          config: {
+            ...initialStudioConfig,
+            productName: "Aura Noise-Cancelling Headphones",
+            productDescription: "Studio-grade wireless headphones with adaptive ANC."
+          }
+        })
+      )
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 504,
+        headers: new Headers({ "X-Request-Id": "req-gem-timeout-hook" }),
+        json: async () => ({
+          code: "TIMEOUT",
+          message:
+            "Gemini API request timed out after 45 seconds. Please try again.",
+          diagnostics: {
+            modelId: "gemini-2.5-flash",
+            timeoutMs: 45000,
+            failurePhase: "response_stream",
+            attempt: 1,
+            retryCount: 0,
+            headersDurationMs: 185,
+            streamDurationMs: 44815,
+            upstreamStatus: 200,
+            providerReason:
+              "<script>alert(1)</script>Timed out at https://generativelanguage.googleapis.com?key=AIzaSyHookLeak999"
+          }
+        })
+      }) as any
+
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(result.current.copyGenerationErrorDetails).toEqual({
+        message:
+          "Gemini API request timed out after 45 seconds. Please try again.",
+        code: "TIMEOUT",
+        requestId: "req-gem-timeout-hook",
+        status: 504,
+        provider: "gemini",
+        upstreamStatus: 200,
+        providerReason: "alert(1)Timed out at [REDACTED_URL]",
+        retryCount: 0,
+        modelId: "gemini-2.5-flash",
+        timeoutMs: 45000,
+        failurePhase: "response_stream",
+        attempt: 1,
+        headersDurationMs: 185,
+        streamDurationMs: 44815
+      })
+
+      // Ignores unknown/untrusted failurePhase values cleanly
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 504,
+        headers: new Headers({ "X-Request-Id": "req-gem-bad-phase" }),
+        json: async () => ({
+          code: "TIMEOUT",
+          message: "Gemini API request timed out after 45 seconds. Please try again.",
+          diagnostics: {
+            modelId: "gemini-2.5-flash",
+            timeoutMs: 45000,
+            failurePhase: "<b>hacked_phase</b>"
+          }
+        })
+      }) as any
+
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(result.current.copyGenerationErrorDetails?.failurePhase).toBeUndefined()
+    })
+
     it("defaults Studio copy provider to Cloudflare Workers AI and supports explicit provider switching without losing Step 1 state", () => {
       const { result } = renderHook(() =>
         useAdStudio({
@@ -2486,6 +2567,51 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(getByText("Details: Capacity exceeded for model")).toBeTruthy()
       expect(getByText("Retry Cloudflare AI")).toBeTruthy()
       expect(getByText("Use Backup: Google Gemini")).toBeTruthy()
+      expect(getByText("Use Template Draft (Non-AI)")).toBeTruthy()
+    })
+
+    it("surfaces safe Gemini timeout phase and timing diagnostics in CopyStep failure banner while preserving retry/switch actions", () => {
+      const onGenerateCopy = jest.fn().mockResolvedValue(false)
+      const { getByText } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "gemini",
+          copyModel: "gemini-2.5-flash",
+          onGenerateCopy,
+          copyGenerationError:
+            "Gemini API request timed out after 45 seconds. Please try again.",
+          copyGenerationErrorDetails: {
+            message:
+              "Gemini API request timed out after 45 seconds. Please try again.",
+            code: "TIMEOUT",
+            requestId: "req-gem-timeout-ui",
+            status: 504,
+            provider: "gemini",
+            modelId: "gemini-2.5-flash",
+            failurePhase: "response_stream",
+            timeoutMs: 45000,
+            attempt: 1,
+            headersDurationMs: 185,
+            streamDurationMs: 44815,
+            upstreamStatus: 200,
+            providerReason: "Timed out while streaming Gemini response"
+          }
+        })
+      )
+
+      expect(getByText("Copy Generation Error")).toBeTruthy()
+      expect(
+        getByText(
+          "Provider: Google Gemini. Model: gemini-2.5-flash. Error: TIMEOUT. Phase: response_stream. Timeout: 45s. Attempt: 1. Headers: 185ms. Stream: 44815ms. Upstream HTTP: 200. Request ID: req-gem-timeout-ui"
+        )
+      ).toBeTruthy()
+      expect(
+        getByText("Details: Timed out while streaming Gemini response")
+      ).toBeTruthy()
+
+      fireEvent.click(getByText("Retry Gemini"))
+      expect(onGenerateCopy).toHaveBeenCalledWith()
+      expect(getByText("Use Primary: Cloudflare AI")).toBeTruthy()
       expect(getByText("Use Template Draft (Non-AI)")).toBeTruthy()
     })
   })

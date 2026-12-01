@@ -164,6 +164,25 @@ export interface GeneratedBackgroundItem {
   generatedAt: string
 }
 
+export type CopyFailurePhase =
+  | "request_preparation"
+  | "fetch"
+  | "response_headers"
+  | "response_stream"
+  | "response_parsing"
+  | "retry"
+  | "completed"
+
+const ALLOWED_COPY_FAILURE_PHASES = new Set<CopyFailurePhase>([
+  "request_preparation",
+  "fetch",
+  "response_headers",
+  "response_stream",
+  "response_parsing",
+  "retry",
+  "completed"
+])
+
 export interface CopyGenerationErrorDetails {
   message: string
   code?: string
@@ -176,6 +195,11 @@ export interface CopyGenerationErrorDetails {
   retryCount?: number
   retryAfterSeconds?: number
   modelId?: string
+  timeoutMs?: number
+  failurePhase?: CopyFailurePhase
+  attempt?: number
+  headersDurationMs?: number
+  streamDurationMs?: number
 }
 
 export interface GeneratedCopyMetadata {
@@ -1242,6 +1266,37 @@ export function useAdStudio(
               ? rawDiagnostics.retryAfterSeconds
               : undefined
           const modelId = sanitizeClientModelId(rawDiagnostics?.modelId)
+          const timeoutMs =
+            typeof rawDiagnostics?.timeoutMs === "number" &&
+            Number.isFinite(rawDiagnostics.timeoutMs) &&
+            rawDiagnostics.timeoutMs > 0
+              ? Math.round(rawDiagnostics.timeoutMs)
+              : undefined
+          const failurePhase =
+            typeof rawDiagnostics?.failurePhase === "string" &&
+            ALLOWED_COPY_FAILURE_PHASES.has(
+              rawDiagnostics.failurePhase as CopyFailurePhase
+            )
+              ? (rawDiagnostics.failurePhase as CopyFailurePhase)
+              : undefined
+          const attempt =
+            typeof rawDiagnostics?.attempt === "number" &&
+            Number.isInteger(rawDiagnostics.attempt) &&
+            rawDiagnostics.attempt >= 1
+              ? rawDiagnostics.attempt
+              : undefined
+          const headersDurationMs =
+            typeof rawDiagnostics?.headersDurationMs === "number" &&
+            Number.isFinite(rawDiagnostics.headersDurationMs) &&
+            rawDiagnostics.headersDurationMs >= 0
+              ? Math.round(rawDiagnostics.headersDurationMs)
+              : undefined
+          const streamDurationMs =
+            typeof rawDiagnostics?.streamDurationMs === "number" &&
+            Number.isFinite(rawDiagnostics.streamDurationMs) &&
+            rawDiagnostics.streamDurationMs >= 0
+              ? Math.round(rawDiagnostics.streamDurationMs)
+              : undefined
 
           setCopyGenerationError(errMsg)
           setCopyGenerationErrorDetails({
@@ -1255,7 +1310,12 @@ export function useAdStudio(
             ...(providerReason ? { providerReason } : {}),
             ...(retryCount !== undefined ? { retryCount } : {}),
             ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
-            ...(modelId ? { modelId } : {})
+            ...(modelId ? { modelId } : {}),
+            ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+            ...(failurePhase ? { failurePhase } : {}),
+            ...(attempt !== undefined ? { attempt } : {}),
+            ...(headersDurationMs !== undefined ? { headersDurationMs } : {}),
+            ...(streamDurationMs !== undefined ? { streamDurationMs } : {})
           })
           return false
         }
