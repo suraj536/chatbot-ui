@@ -64,8 +64,46 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
 }
 
 /**
+ * Breaks a single unbroken token into pieces that fit within maxWidth using binary search
+ * over Unicode code points so surrogate pairs are preserved without O(N^2) measurement cost.
+ */
+function breakTokenIntoLines(
+  ctx: CanvasRenderingContext2D,
+  token: string,
+  maxWidth: number
+): string[] {
+  const chars = Array.from(token)
+  if (chars.length === 0) return []
+
+  const chunks: string[] = []
+  let start = 0
+  while (start < chars.length) {
+    let low = start + 1
+    let high = chars.length
+    let best = start + 1
+
+    while (low <= high) {
+      const mid = (low + high) >> 1
+      const candidate = chars.slice(start, mid).join("")
+      if (ctx.measureText(candidate).width <= maxWidth) {
+        best = mid
+        low = mid + 1
+      } else {
+        high = mid - 1
+      }
+    }
+
+    chunks.push(chars.slice(start, best).join(""))
+    start = best
+  }
+
+  return chunks
+}
+
+/**
  * Word-wrapping algorithm for HTML5 Canvas 2D.
- * Splits text into lines that fit within maxWidth without dropping or truncating words.
+ * Splits text into lines that fit within maxWidth without dropping or truncating words,
+ * falling back to code-point breaking for unbroken tokens and non-whitespace scripts.
  */
 export function wrapTextLines(
   ctx: CanvasRenderingContext2D,
@@ -76,27 +114,49 @@ export function wrapTextLines(
     return []
   }
 
-  const words = text.trim().split(/\s+/)
-  const lines: string[] = []
-  let currentLine = ""
-
-  for (let i = 0; i < words.length; i++) {
-    const word = words[i]
-    const testLine = currentLine ? `${currentLine} ${word}` : word
-    const metrics = ctx.measureText(testLine)
-
-    if (metrics.width <= maxWidth) {
-      currentLine = testLine
-    } else {
-      if (currentLine) {
-        lines.push(currentLine)
-      }
-      currentLine = word
-    }
+  const trimmed = text.trim()
+  if (!trimmed) {
+    return []
   }
 
-  if (currentLine) {
-    lines.push(currentLine)
+  const paragraphs = trimmed.split(/\r?\n/)
+  const lines: string[] = []
+
+  for (const paragraph of paragraphs) {
+    const cleanParagraph = paragraph.trim()
+    if (!cleanParagraph) continue
+
+    const words = cleanParagraph.split(/\s+/)
+    let currentLine = ""
+
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i]
+      if (!word) continue
+
+      if (currentLine) {
+        const testLine = `${currentLine} ${word}`
+        if (ctx.measureText(testLine).width <= maxWidth) {
+          currentLine = testLine
+          continue
+        }
+        lines.push(currentLine)
+        currentLine = ""
+      }
+
+      if (ctx.measureText(word).width <= maxWidth) {
+        currentLine = word
+      } else {
+        const chunks = breakTokenIntoLines(ctx, word, maxWidth)
+        for (let c = 0; c < chunks.length - 1; c++) {
+          lines.push(chunks[c])
+        }
+        currentLine = chunks[chunks.length - 1] ?? ""
+      }
+    }
+
+    if (currentLine) {
+      lines.push(currentLine)
+    }
   }
 
   return lines
@@ -169,6 +229,87 @@ export function fitTextToBox(
     `Advertising text overflow: '${elementName}' cannot fit within allowed space (${maxWidth}x${maxHeight}px, max ${maxLines} lines) even at minimum font size (${minFontSize}px). Content must be shortened to maintain advertising integrity.`,
     "TEXT_OVERFLOW"
   )
+}
+
+interface FitPillResult {
+  lines: string[]
+  fontSize: number
+  lineHeightPx: number
+}
+
+function fitPillText(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  maxHeight: number,
+  preferredFontSize: number,
+  minSingleLineFontSize: number,
+  minWrappedFontSize: number,
+  fontTemplate: (size: number) => string,
+  elementName: string
+): FitPillResult {
+  if (maxWidth <= 0 || maxHeight <= 0) {
+    throw new AdCompositionError(
+      `Advertising text overflow: '${elementName}' ("${text}") cannot fit within allowed bounds (${maxWidth}x${maxHeight}px).`,
+      "BUTTON_TEXT_OVERFLOW"
+    )
+  }
+
+  for (let size = preferredFontSize; size >= minSingleLineFontSize; size -= 1) {
+    ctx.font = fontTemplate(size)
+    if (ctx.measureText(text).width <= maxWidth) {
+      return {
+        lines: [text],
+        fontSize: size,
+        lineHeightPx: Math.round(size * 1.2)
+      }
+    }
+  }
+
+  const lineHeightMultiplier = 1.18
+  for (let size = preferredFontSize; size >= minWrappedFontSize; size -= 1) {
+    ctx.font = fontTemplate(size)
+    const lines = wrapTextLines(ctx, text, maxWidth)
+    const lineHeightPx = Math.round(size * lineHeightMultiplier)
+    const totalHeight = lines.length * lineHeightPx
+    const allLinesFit =
+      lines.length > 0 &&
+      lines.every(line => ctx.measureText(line).width <= maxWidth + 1)
+
+    if (allLinesFit && totalHeight <= maxHeight) {
+      return {
+        lines,
+        fontSize: size,
+        lineHeightPx
+      }
+    }
+  }
+
+  throw new AdCompositionError(
+    `Advertising text overflow: '${elementName}' ("${text}") cannot fit within allowed bounds (${maxWidth}x${maxHeight}px) even at minimum font size (${minWrappedFontSize}px).`,
+    "BUTTON_TEXT_OVERFLOW"
+  )
+}
+
+function drawPillTextLines(
+  ctx: CanvasRenderingContext2D,
+  box: { x: number; y: number; width: number; height: number },
+  fit: FitPillResult
+): void {
+  const centerX = box.x + box.width / 2
+  ctx.textAlign = "center"
+  if (fit.lines.length === 1) {
+    ctx.textBaseline = "middle"
+    ctx.fillText(fit.lines[0], centerX, box.y + box.height / 2)
+    return
+  }
+
+  const totalHeight = fit.lines.length * fit.lineHeightPx
+  const startY = box.y + (box.height - totalHeight) / 2
+  ctx.textBaseline = "top"
+  fit.lines.forEach((line, idx) => {
+    ctx.fillText(line, centerX, startY + idx * fit.lineHeightPx)
+  })
 }
 
 /**
@@ -682,14 +823,16 @@ export async function renderAdCompositionToCanvas(
     const badgeFontTemplate = (size: number) =>
       `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`
     const maxBadgeTextWidth = badge.width - 20
-    const minBadgeFontSize = 12
+    const maxBadgeTextHeight = badge.height - 10
 
-    const badgeFontSize = fitSingleLineText(
+    const badgeFit = fitPillText(
       ctx,
       badge.text,
       maxBadgeTextWidth,
+      maxBadgeTextHeight,
       badge.fontSize,
-      minBadgeFontSize,
+      12,
+      10,
       badgeFontTemplate,
       "Price/Offer Badge"
     )
@@ -698,11 +841,9 @@ export async function renderAdCompositionToCanvas(
     ctx.fillStyle = badge.backgroundColor
     ctx.fill()
 
-    ctx.font = badgeFontTemplate(badgeFontSize)
+    ctx.font = badgeFontTemplate(badgeFit.fontSize)
     ctx.fillStyle = badge.textColor
-    ctx.textAlign = "center"
-    ctx.textBaseline = "middle"
-    ctx.fillText(badge.text, badge.x + badge.width / 2, badge.y + badge.height / 2)
+    drawPillTextLines(ctx, badge, badgeFit)
     ctx.restore()
   }
 
@@ -722,23 +863,23 @@ export async function renderAdCompositionToCanvas(
   const ctaFontTemplate = (size: number) =>
     `bold ${size}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif`
   const maxCtaTextWidth = cta.width - 24
-  const minCtaFontSize = 13
+  const maxCtaTextHeight = cta.height - 12
 
-  const ctaFontSize = fitSingleLineText(
+  const ctaFit = fitPillText(
     ctx,
     cta.text,
     maxCtaTextWidth,
+    maxCtaTextHeight,
     cta.fontSize,
-    minCtaFontSize,
+    13,
+    11,
     ctaFontTemplate,
     "Call to Action"
   )
 
-  ctx.font = ctaFontTemplate(ctaFontSize)
+  ctx.font = ctaFontTemplate(ctaFit.fontSize)
   ctx.fillStyle = cta.textColor
-  ctx.textAlign = "center"
-  ctx.textBaseline = "middle"
-  ctx.fillText(cta.text, cta.x + cta.width / 2, cta.y + cta.height / 2)
+  drawPillTextLines(ctx, cta, ctaFit)
   ctx.restore()
 
   return { canvas, layout }

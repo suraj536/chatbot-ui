@@ -1376,4 +1376,310 @@ describe("AdCraft Phase A3: Ad Layout Engine & Composition Utilities", () => {
       }
     })
   })
+
+  describe("16. Phase 5.2 — Long Text Wrapping, CJK Tokens, CTA & Badge Overflow Integrity", () => {
+    const allFormats: AdFormatName[] = ["square", "portrait", "story", "landscape"]
+
+    const createWidthAwareMockCtx = (fontFactor = 0.55, wideFactor = 1.02) => {
+      let fontNow = "normal 16px sans-serif"
+      const drawCalls: Array<{
+        text: string
+        x: number
+        y: number
+        font: string
+        textAlign: string
+        textBaseline: string
+      }> = []
+
+      const measureWidth = (text: string, size: number) => {
+        let total = 0
+        for (const ch of text) {
+          if (/[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch)) {
+            total += size * wideFactor
+          } else {
+            total += size * fontFactor
+          }
+        }
+        return total
+      }
+
+      const ctx = {
+        get font() {
+          return fontNow
+        },
+        set font(val: string) {
+          fontNow = val
+        },
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        fillStyle: "#000000",
+        textAlign: "left",
+        textBaseline: "top",
+        shadowColor: "",
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        save: jest.fn(),
+        restore: jest.fn(),
+        beginPath: jest.fn(),
+        roundRect: jest.fn(),
+        fill: jest.fn(),
+        drawImage: jest.fn(),
+        fillRect: jest.fn(),
+        fillText: jest.fn((text: string, x: number, y: number) => {
+          drawCalls.push({
+            text,
+            x,
+            y,
+            font: fontNow,
+            textAlign: ctx.textAlign,
+            textBaseline: ctx.textBaseline
+          })
+        }),
+        measureText: (text: string) => {
+          const match = fontNow.match(/(\d+)px/)
+          const size = match ? parseInt(match[1], 10) : 16
+          return { width: measureWidth(text, size) } as TextMetrics
+        },
+        createLinearGradient: () => ({ addColorStop: jest.fn() }),
+        createRadialGradient: () => ({ addColorStop: jest.fn() })
+      }
+
+      return { ctx, drawCalls, measureWidth }
+    }
+
+    it("wraps long unbroken URLs, CJK text without spaces, and surrogate emojis safely inside maxWidth", () => {
+      const { ctx } = createWidthAwareMockCtx()
+      const typedCtx = ctx as unknown as CanvasRenderingContext2D
+      typedCtx.font = "bold 20px sans-serif"
+
+      const unbrokenUrl =
+        "https://shop.adcraft-audio.example.com/collections/wireless-studio-anc-2026"
+      const urlLines = wrapTextLines(typedCtx, unbrokenUrl, 220)
+      expect(urlLines.length).toBeGreaterThan(2)
+      expect(urlLines.join("")).toBe(unbrokenUrl)
+      for (const line of urlLines) {
+        expect(typedCtx.measureText(line).width).toBeLessThanOrEqual(220)
+      }
+
+      const cjkCopy = "次世代ワイヤレスヘッドホン期間限定特別セール開催中今すぐチェック"
+      const cjkLines = wrapTextLines(typedCtx, cjkCopy, 180)
+      expect(cjkLines.length).toBeGreaterThan(1)
+      expect(cjkLines.join("")).toBe(cjkCopy)
+      for (const line of cjkLines) {
+        expect(typedCtx.measureText(line).width).toBeLessThanOrEqual(180)
+      }
+
+      const emojiToken = "🎵🚀✨".repeat(8)
+      const emojiLines = wrapTextLines(typedCtx, emojiToken, 90)
+      expect(emojiLines.join("")).toBe(emojiToken)
+      expect(emojiLines.some(l => l.includes("\uFFFD"))).toBe(false)
+    })
+
+    it("expands CTA width and wraps long or CJK CTAs across all formats without BUTTON_TEXT_OVERFLOW", async () => {
+      const originalImage = global.Image
+      class MockImage {
+        crossOrigin = ""
+        naturalWidth = 1200
+        naturalHeight = 1200
+        width = 1200
+        height = 1200
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(_val: string) {
+          setTimeout(() => this.onload?.(), 0)
+        }
+      }
+      global.Image = MockImage as any
+
+      const ctas = [
+        "Claim Your Exclusive Limited-Time Founder Discount Right Now",
+        "今すぐ限定ワイヤレスヘッドホン特別キャンペーンをチェックする"
+      ]
+
+      try {
+        for (const format of allFormats) {
+          for (const callToAction of ctas) {
+            const { ctx, drawCalls, measureWidth } = createWidthAwareMockCtx()
+            const mockCanvas = {
+              width: 0,
+              height: 0,
+              getContext: jest.fn(() => ctx)
+            } as unknown as HTMLCanvasElement
+
+            const rendered = await renderAdCompositionToCanvas(
+              {
+                ...baseInput,
+                format,
+                callToAction,
+                styling: {
+                  ...baseInput.styling,
+                  fontScale: 1.25
+                }
+              },
+              mockCanvas
+            )
+
+            const cta = rendered.layout.elements.ctaButton
+            expect(cta.x).toBeGreaterThanOrEqual(rendered.layout.safeMargins.left)
+            expect(cta.x + cta.width).toBeLessThanOrEqual(
+              rendered.layout.dimensions.width - rendered.layout.safeMargins.right
+            )
+            expect(cta.y + cta.height).toBeLessThanOrEqual(
+              rendered.layout.dimensions.height - rendered.layout.safeMargins.bottom
+            )
+
+            const ctaTextDraws = drawCalls.filter(
+              d =>
+                Math.abs(d.x - (cta.x + cta.width / 2)) <= 1 &&
+                callToAction.includes(d.text.trim())
+            )
+            expect(ctaTextDraws.length).toBeGreaterThanOrEqual(1)
+            expect(ctaTextDraws.map(d => d.text).join("").replace(/\s+/g, "")).toBe(
+              callToAction.replace(/\s+/g, "")
+            )
+            for (const draw of ctaTextDraws) {
+              const sizeMatch = draw.font.match(/(\d+)px/)
+              const drawnSize = sizeMatch ? parseInt(sizeMatch[1], 10) : 16
+              expect(measureWidth(draw.text, drawnSize)).toBeLessThanOrEqual(
+                cta.width - 16
+              )
+              expect(draw.y).toBeGreaterThanOrEqual(cta.y)
+              expect(draw.y).toBeLessThanOrEqual(cta.y + cta.height)
+            }
+          }
+        }
+      } finally {
+        global.Image = originalImage
+      }
+    })
+
+    it("prevents badge overflow and resolves badge-vs-CTA coexistence by stacking when needed across square and portrait", async () => {
+      const originalImage = global.Image
+      class MockImage {
+        crossOrigin = ""
+        naturalWidth = 1080
+        naturalHeight = 1350
+        width = 1080
+        height = 1350
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(_val: string) {
+          setTimeout(() => this.onload?.(), 0)
+        }
+      }
+      global.Image = MockImage as any
+
+      // Case A: Short badge + short CTA fit side-by-side cleanly on one row
+      const sideBySideLayout = calculateAdLayout({
+        ...baseInput,
+        format: "square",
+        badgeText: "$49"
+      })
+      const sbsBadge = sideBySideLayout.elements.badge!
+      const sbsCta = sideBySideLayout.elements.ctaButton
+      expect(sbsBadge.x + sbsBadge.width + 20).toBeLessThanOrEqual(sbsCta.x)
+
+      // Case B: Very long badge (115 chars) + long CTA stack vertically without collision or overflow
+      const maxBadge =
+        "LIMITED TIME SUMMER LAUNCH SALE • SAVE 40% SITEWIDE PLUS FREE EXPRESS SHIPPING ON ALL STUDIO HEADPHONES TODAY ONLY!"
+      const longCta = "Claim Your Exclusive Bundle Offer Today With Bonus Case"
+
+      try {
+        for (const format of allFormats) {
+          for (const textPlacement of ["bottom", "top"] as const) {
+            const { ctx, drawCalls, measureWidth } = createWidthAwareMockCtx()
+            const mockCanvas = {
+              width: 0,
+              height: 0,
+              getContext: jest.fn(() => ctx)
+            } as unknown as HTMLCanvasElement
+
+            const rendered = await renderAdCompositionToCanvas(
+              {
+                ...baseInput,
+                format,
+                logoImage: "data:image/png;base64,iVBORw0KGgo=",
+                headline: "超軽量スタジオワイヤレスヘッドホン新登場",
+                primaryText:
+                  "超高音質ドライバーと最大40時間バッテリーで毎日のリスニングを革新しましょう。",
+                description:
+                  "Available at https://store.adcraft-audio.example.com/ultra-studio-pro-edition",
+                callToAction: longCta,
+                badgeText: maxBadge,
+                styling: {
+                  ...baseInput.styling,
+                  textPlacement,
+                  spacing: "relaxed",
+                  fontScale: 1.25
+                }
+              },
+              mockCanvas
+            )
+
+            const { safeMargins, dimensions } = rendered.layout
+            const boxes = [
+              rendered.layout.elements.logo,
+              rendered.layout.elements.headline,
+              rendered.layout.elements.primaryText,
+              rendered.layout.elements.description,
+              rendered.layout.elements.product,
+              rendered.layout.elements.badge,
+              rendered.layout.elements.ctaButton
+            ].filter(Boolean) as Array<{
+              x: number
+              y: number
+              width: number
+              height: number
+            }>
+
+            for (const box of boxes) {
+              expect(box.x).toBeGreaterThanOrEqual(safeMargins.left)
+              expect(box.y).toBeGreaterThanOrEqual(safeMargins.top)
+              expect(box.x + box.width).toBeLessThanOrEqual(
+                dimensions.width - safeMargins.right
+              )
+              expect(box.y + box.height).toBeLessThanOrEqual(
+                dimensions.height - safeMargins.bottom
+              )
+            }
+
+            // Pairwise non-overlap across every element including stacked badge/CTA/description/product
+            for (let i = 0; i < boxes.length; i++) {
+              for (let j = i + 1; j < boxes.length; j++) {
+                const a = boxes[i]
+                const b = boxes[j]
+                const overlapX = a.x < b.x + b.width && a.x + a.width > b.x
+                const overlapY = a.y < b.y + b.height && a.y + a.height > b.y
+                expect(overlapX && overlapY).toBe(false)
+              }
+            }
+
+            // Verify every rendered pill text line stays within its allocated pill width
+            const badge = rendered.layout.elements.badge!
+            const cta = rendered.layout.elements.ctaButton
+            const badgeDraws = drawCalls.filter(
+              d => Math.abs(d.x - (badge.x + badge.width / 2)) <= 1 && d.y >= badge.y && d.y <= badge.y + badge.height
+            )
+            const ctaDraws = drawCalls.filter(
+              d => Math.abs(d.x - (cta.x + cta.width / 2)) <= 1 && d.y >= cta.y && d.y <= cta.y + cta.height
+            )
+            expect(badgeDraws.length).toBeGreaterThanOrEqual(1)
+            expect(ctaDraws.length).toBeGreaterThanOrEqual(1)
+
+            for (const d of badgeDraws) {
+              const size = parseInt(d.font.match(/(\d+)px/)?.[1] || "12", 10)
+              expect(measureWidth(d.text, size)).toBeLessThanOrEqual(badge.width - 14)
+            }
+            for (const d of ctaDraws) {
+              const size = parseInt(d.font.match(/(\d+)px/)?.[1] || "13", 10)
+              expect(measureWidth(d.text, size)).toBeLessThanOrEqual(cta.width - 16)
+            }
+          }
+        }
+      } finally {
+        global.Image = originalImage
+      }
+    })
+  })
 })

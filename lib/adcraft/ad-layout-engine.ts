@@ -383,6 +383,111 @@ function alignRectX(
   return regionX
 }
 
+interface ResolvedPillGeometry {
+  width: number
+  height: number
+  fontSize: number
+  borderRadius: number
+}
+
+function estimateTextWidthPx(
+  text: string,
+  fontSize: number,
+  isBold = true
+): number {
+  const factor = isBold ? 1.06 : 1
+  let sum = 0
+  for (const ch of text) {
+    if (/[\u3000-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/.test(ch)) {
+      sum += fontSize * 1.08
+    } else if (/[\s.,:;!|'"()iIl1]/.test(ch)) {
+      sum += fontSize * 0.38
+    } else if (/[A-ZWM]/.test(ch)) {
+      sum += fontSize * 0.72
+    } else {
+      sum += fontSize * 0.58
+    }
+  }
+  return Math.ceil(sum * factor)
+}
+
+/**
+ * Computes bounded width and height for pill elements (CTA & badges) so long
+ * or non-spaced labels expand within available space or grow vertically for
+ * multi-line wrapping rather than overflowing or crashing.
+ */
+function resolvePillGeometry(params: {
+  text: string
+  minWidth: number
+  maxWidth: number
+  baseHeight: number
+  maxHeight: number
+  preferredFontSize: number
+  minReadableFontSize: number
+  horizontalPadding: number
+  verticalPadding: number
+  maxRadius: number
+  fixedBorderRadius?: number
+}): ResolvedPillGeometry {
+  const safeMaxWidth = Math.max(40, Math.floor(params.maxWidth))
+  const safeMinWidth = Math.min(
+    safeMaxWidth,
+    Math.max(40, Math.floor(params.minWidth))
+  )
+  const preferredInnerW = estimateTextWidthPx(
+    params.text,
+    params.preferredFontSize,
+    true
+  )
+  const width = Math.max(
+    safeMinWidth,
+    Math.min(safeMaxWidth, preferredInnerW + params.horizontalPadding)
+  )
+
+  const innerWidth = Math.max(20, width - params.horizontalPadding)
+  const minReadableInnerW = estimateTextWidthPx(
+    params.text,
+    params.minReadableFontSize,
+    true
+  )
+
+  if (minReadableInnerW <= innerWidth) {
+    const height = params.baseHeight
+    return {
+      width,
+      height,
+      fontSize: params.preferredFontSize,
+      borderRadius:
+        params.fixedBorderRadius ??
+        Math.min(params.maxRadius, Math.round(height / 2))
+    }
+  }
+
+  const wrapFontSize = Math.min(
+    params.preferredFontSize,
+    Math.max(params.minReadableFontSize, 15)
+  )
+  const wrappedInnerW = estimateTextWidthPx(params.text, wrapFontSize, true)
+  const lineCount = Math.min(
+    4,
+    Math.max(2, Math.ceil(wrappedInnerW / Math.max(20, innerWidth * 0.88)))
+  )
+  const lineHeightPx = Math.round(wrapFontSize * 1.2)
+  const height = Math.min(
+    params.maxHeight,
+    Math.max(params.baseHeight, lineCount * lineHeightPx + params.verticalPadding)
+  )
+
+  return {
+    width,
+    height,
+    fontSize: params.preferredFontSize,
+    borderRadius:
+      params.fixedBorderRadius ??
+      Math.min(params.maxRadius, Math.round(height / 2))
+  }
+}
+
 /**
  * Pure layout calculation engine for AdCraft AI.
  * Computes deterministic bounding boxes, safe margins, and typography layout.
@@ -522,20 +627,49 @@ export function calculateAdLayout(
         hasProductImage
       )
 
-      // Copy Column Text Stack
+      // Copy Column Text Stack + Bottom Badge & CTA Geometry
       const currentStartY = logoRect ? logoBottomY : safeMargins.top + 10
       const headlineFontSize = resolveFontSize(44, fontScale)
       const primaryFontSize = resolveFontSize(22, fontScale)
       const descriptionFontSize = resolveFontSize(18, fontScale)
+
+      const landscapeBadgeGeom = resolvedBadgeText
+        ? resolvePillGeometry({
+            text: resolvedBadgeText,
+            minWidth: 160,
+            maxWidth: leftColWidth,
+            baseHeight: 38,
+            maxHeight: 88,
+            preferredFontSize: resolveFontSize(18, fontScale),
+            minReadableFontSize: 12,
+            horizontalPadding: 24,
+            verticalPadding: 12,
+            maxRadius: 8,
+            fixedBorderRadius: 8
+          })
+        : null
+      const landscapeCtaGeom = resolvePillGeometry({
+        text: input.callToAction,
+        minWidth: 260,
+        maxWidth: leftColWidth,
+        baseHeight: 50,
+        maxHeight: 84,
+        preferredFontSize: resolveFontSize(20, fontScale),
+        minReadableFontSize: 13,
+        horizontalPadding: 28,
+        verticalPadding: 14,
+        maxRadius: 28
+      })
+
       const gapHeadlineToPrimary = scaleGap(12, spacingMult)
       const gapAfterPrimary = scaleGap(12, spacingMult)
       const gapAfterDescription = includeDescription ? scaleGap(14, spacingMult) : 0
-      const badgeVerticalReserve = resolvedBadgeText
-        ? 38 + scaleGap(16, spacingMult)
+      const badgeVerticalReserve = landscapeBadgeGeom
+        ? landscapeBadgeGeom.height + scaleGap(16, spacingMult)
         : 0
-      const ctaMaxY = canvasHeight - safeMargins.bottom - 50
+      const ctaMaxY = canvasHeight - safeMargins.bottom - landscapeCtaGeom.height
       const maxTextStackHeight = Math.max(
-        140,
+        72,
         ctaMaxY -
           currentStartY -
           gapHeadlineToPrimary -
@@ -618,37 +752,32 @@ export function calculateAdLayout(
 
       // Optional Badge
       let badgeRect: AdLayoutBoundingBoxes["badge"]
-      if (resolvedBadgeText) {
-        const badgeWidth = Math.min(leftColWidth, Math.max(160, resolvedBadgeText.length * 12 + 32))
+      if (landscapeBadgeGeom) {
         badgeRect = {
-          x: alignRectX(textColX, leftColWidth, badgeWidth, landscapeAlign),
+          x: alignRectX(textColX, leftColWidth, landscapeBadgeGeom.width, landscapeAlign),
           y: currentY,
-          width: badgeWidth,
-          height: 38,
+          width: landscapeBadgeGeom.width,
+          height: landscapeBadgeGeom.height,
           text: resolvedBadgeText,
-          fontSize: resolveFontSize(18, fontScale),
+          fontSize: landscapeBadgeGeom.fontSize,
           backgroundColor: accentColorHex,
           textColor: ctaTextColorHex,
-          borderRadius: 8
+          borderRadius: landscapeBadgeGeom.borderRadius
         }
         currentY += badgeRect.height + scaleGap(16, spacingMult)
       }
 
       // CTA Button
-      const ctaWidth = Math.min(260, leftColWidth)
       const ctaButtonRect = {
-        x: alignRectX(textColX, leftColWidth, ctaWidth, landscapeAlign),
-        y: Math.min(
-          ctaMaxY,
-          Math.max(currentY, canvasHeight - safeMargins.bottom - 54)
-        ),
-        width: ctaWidth,
-        height: 50,
+        x: alignRectX(textColX, leftColWidth, landscapeCtaGeom.width, landscapeAlign),
+        y: Math.min(ctaMaxY, Math.max(currentY, ctaMaxY - 4)),
+        width: landscapeCtaGeom.width,
+        height: landscapeCtaGeom.height,
         text: input.callToAction,
-        fontSize: resolveFontSize(20, fontScale),
+        fontSize: landscapeCtaGeom.fontSize,
         backgroundColor: accentColorHex,
         textColor: ctaTextColorHex,
-        borderRadius: 25
+        borderRadius: landscapeCtaGeom.borderRadius
       }
 
       const scrimWidth = Math.round(canvasWidth * 0.65)
@@ -698,35 +827,57 @@ export function calculateAdLayout(
       const storyPrimaryFontSize = resolveFontSize(26, fontScale)
       const storyDescriptionFontSize = resolveFontSize(20, fontScale)
 
-      const ctaHeight = 64
-      const ctaY = canvasHeight - safeMargins.bottom - ctaHeight
-      const ctaWidth = Math.min(340, contentWidth)
-      const ctaButtonRect = {
-        x: alignRectX(safeMargins.left, contentWidth, ctaWidth, storyAlign),
-        y: ctaY,
-        width: ctaWidth,
-        height: ctaHeight,
+      const storyCtaGeom = resolvePillGeometry({
         text: input.callToAction,
-        fontSize: resolveFontSize(24, fontScale),
+        minWidth: 340,
+        maxWidth: contentWidth,
+        baseHeight: 64,
+        maxHeight: 108,
+        preferredFontSize: resolveFontSize(24, fontScale),
+        minReadableFontSize: 13,
+        horizontalPadding: 32,
+        verticalPadding: 16,
+        maxRadius: 36
+      })
+      const ctaY = canvasHeight - safeMargins.bottom - storyCtaGeom.height
+      const ctaButtonRect = {
+        x: alignRectX(safeMargins.left, contentWidth, storyCtaGeom.width, storyAlign),
+        y: ctaY,
+        width: storyCtaGeom.width,
+        height: storyCtaGeom.height,
+        text: input.callToAction,
+        fontSize: storyCtaGeom.fontSize,
         backgroundColor: accentColorHex,
         textColor: ctaTextColorHex,
-        borderRadius: 32
+        borderRadius: storyCtaGeom.borderRadius
       }
 
       let bottomAnchorY = ctaY - scaleGap(20, spacingMult)
       let badgeRect: AdLayoutBoundingBoxes["badge"]
       if (resolvedBadgeText) {
-        const badgeWidth = Math.min(contentWidth, Math.max(200, resolvedBadgeText.length * 14 + 40))
-        badgeRect = {
-          x: alignRectX(safeMargins.left, contentWidth, badgeWidth, storyAlign),
-          y: bottomAnchorY - 44,
-          width: badgeWidth,
-          height: 44,
+        const storyBadgeGeom = resolvePillGeometry({
           text: resolvedBadgeText,
-          fontSize: resolveFontSize(20, fontScale),
+          minWidth: 200,
+          maxWidth: contentWidth,
+          baseHeight: 44,
+          maxHeight: 96,
+          preferredFontSize: resolveFontSize(20, fontScale),
+          minReadableFontSize: 12,
+          horizontalPadding: 28,
+          verticalPadding: 12,
+          maxRadius: 10,
+          fixedBorderRadius: 10
+        })
+        badgeRect = {
+          x: alignRectX(safeMargins.left, contentWidth, storyBadgeGeom.width, storyAlign),
+          y: bottomAnchorY - storyBadgeGeom.height,
+          width: storyBadgeGeom.width,
+          height: storyBadgeGeom.height,
+          text: resolvedBadgeText,
+          fontSize: storyBadgeGeom.fontSize,
           backgroundColor: accentColorHex,
           textColor: ctaTextColorHex,
-          borderRadius: 10
+          borderRadius: storyBadgeGeom.borderRadius
         }
         bottomAnchorY = badgeRect.y - scaleGap(18, spacingMult)
       }
@@ -948,50 +1099,114 @@ export function calculateAdLayout(
         fontScale
       )
 
-      // Bottom Area: CTA & Badge
-      const ctaHeight = 58
-      const ctaWidth = Math.min(300, Math.round(contentWidth * 0.5))
-      const ctaY = canvasHeight - safeMargins.bottom - ctaHeight
+      // Bottom Area: CTA & Badge (side-by-side when both fit single row; stacked cleanly otherwise)
+      const stackedCtaGeom = resolvePillGeometry({
+        text: input.callToAction,
+        minWidth: Math.min(300, Math.round(contentWidth * 0.5)),
+        maxWidth: contentWidth,
+        baseHeight: 58,
+        maxHeight: 100,
+        preferredFontSize: resolveFontSize(22, fontScale),
+        minReadableFontSize: 13,
+        horizontalPadding: 28,
+        verticalPadding: 14,
+        maxRadius: 32
+      })
+      const stackedBadgeGeom = resolvedBadgeText
+        ? resolvePillGeometry({
+            text: resolvedBadgeText,
+            minWidth: 160,
+            maxWidth: contentWidth,
+            baseHeight: 42,
+            maxHeight: 96,
+            preferredFontSize: resolveFontSize(19, fontScale),
+            minReadableFontSize: 12,
+            horizontalPadding: 24,
+            verticalPadding: 12,
+            maxRadius: 8,
+            fixedBorderRadius: 8
+          })
+        : null
 
-      let badgeRect: AdLayoutBoundingBoxes["badge"]
-      if (resolvedBadgeText) {
-        const badgeWidth = Math.min(
-          contentWidth - ctaWidth - 20,
-          Math.max(160, resolvedBadgeText.length * 12 + 32)
-        )
-        badgeRect = {
-          x: safeMargins.left,
-          y: ctaY + 8,
-          width: badgeWidth,
-          height: 42,
-          text: resolvedBadgeText,
-          fontSize: resolveFontSize(19, fontScale),
-          backgroundColor: accentColorHex,
-          textColor: ctaTextColorHex,
-          borderRadius: 8
-        }
-      }
-
-      const defaultCtaX = canvasWidth - safeMargins.right - ctaWidth
+      const ctaY = canvasHeight - safeMargins.bottom - stackedCtaGeom.height
       const effectiveCtaAlign =
         styling?.textAlign ||
         (placement === "center" || placement === "left" || placement === "right"
           ? stackAlign
           : undefined)
-      const ctaX =
-        !badgeRect && effectiveCtaAlign
-          ? alignRectX(safeMargins.left, contentWidth, ctaWidth, effectiveCtaAlign)
+      const pillRowGap = 20
+      const canPlaceBadgeSideBySide = Boolean(
+        stackedBadgeGeom &&
+          stackedBadgeGeom.height <= 42 &&
+          stackedCtaGeom.height <= 58 &&
+          stackedBadgeGeom.width + pillRowGap + stackedCtaGeom.width <= contentWidth
+      )
+
+      let badgeRect: AdLayoutBoundingBoxes["badge"]
+      let ctaX: number
+      let bottomRegionTopY = ctaY
+
+      if (stackedBadgeGeom && canPlaceBadgeSideBySide) {
+        badgeRect = {
+          x: safeMargins.left,
+          y: ctaY + Math.round((stackedCtaGeom.height - stackedBadgeGeom.height) / 2),
+          width: stackedBadgeGeom.width,
+          height: stackedBadgeGeom.height,
+          text: resolvedBadgeText,
+          fontSize: stackedBadgeGeom.fontSize,
+          backgroundColor: accentColorHex,
+          textColor: ctaTextColorHex,
+          borderRadius: stackedBadgeGeom.borderRadius
+        }
+        ctaX = canvasWidth - safeMargins.right - stackedCtaGeom.width
+      } else if (stackedBadgeGeom) {
+        const footerAlign = effectiveCtaAlign || stackAlign
+        ctaX = alignRectX(
+          safeMargins.left,
+          contentWidth,
+          stackedCtaGeom.width,
+          footerAlign
+        )
+        const badgeY = ctaY - scaleGap(14, spacingMult) - stackedBadgeGeom.height
+        badgeRect = {
+          x: alignRectX(
+            safeMargins.left,
+            contentWidth,
+            stackedBadgeGeom.width,
+            footerAlign
+          ),
+          y: badgeY,
+          width: stackedBadgeGeom.width,
+          height: stackedBadgeGeom.height,
+          text: resolvedBadgeText,
+          fontSize: stackedBadgeGeom.fontSize,
+          backgroundColor: accentColorHex,
+          textColor: ctaTextColorHex,
+          borderRadius: stackedBadgeGeom.borderRadius
+        }
+        bottomRegionTopY = badgeY
+      } else {
+        const defaultCtaX = canvasWidth - safeMargins.right - stackedCtaGeom.width
+        ctaX = effectiveCtaAlign
+          ? alignRectX(
+              safeMargins.left,
+              contentWidth,
+              stackedCtaGeom.width,
+              effectiveCtaAlign
+            )
           : defaultCtaX
+      }
+
       const ctaButtonRect = {
         x: ctaX,
         y: ctaY,
-        width: ctaWidth,
-        height: ctaHeight,
+        width: stackedCtaGeom.width,
+        height: stackedCtaGeom.height,
         text: input.callToAction,
-        fontSize: resolveFontSize(22, fontScale),
+        fontSize: stackedCtaGeom.fontSize,
         backgroundColor: accentColorHex,
         textColor: ctaTextColorHex,
-        borderRadius: 29
+        borderRadius: stackedCtaGeom.borderRadius
       }
 
       const stackedMinProductReserve = hasProductImage
@@ -1007,8 +1222,8 @@ export function calculateAdLayout(
           scaleGap(16, spacingMult) +
           (includeDescription ? scaleGap(12, spacingMult) : 0)
       const stackedTextBudget = Math.max(
-        200,
-        ctaY - currentTopY - stackedFixedGaps - stackedMinProductReserve
+        160,
+        bottomRegionTopY - currentTopY - stackedFixedGaps - stackedMinProductReserve
       )
       const stackedTextSpecs: TextRegionHeightSpec[] = [
         {
@@ -1083,9 +1298,9 @@ export function calculateAdLayout(
           topY = descriptionLayout.y + descriptionLayout.height
         }
         availableProductTop = topY + scaleGap(16, spacingMult)
-        availableProductBottom = ctaY - scaleGap(16, spacingMult)
+        availableProductBottom = bottomRegionTopY - scaleGap(16, spacingMult)
       } else {
-        let bottomStackTopY = ctaY - scaleGap(16, spacingMult)
+        let bottomStackTopY = bottomRegionTopY - scaleGap(16, spacingMult)
         if (includeDescription) {
           const descHeight = stackedHeights[2]
           descriptionLayout = {
