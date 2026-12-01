@@ -581,4 +581,289 @@ describe("POST /api/adcraft/generate-visual API Route", () => {
       expect(json.message).toContain("Neuron quota exhausted")
     })
   })
+
+  // ==========================================================================
+  // PHASE 5.3 — ROUTE CREDENTIAL HYGIENE, DB FALLBACK & CORRELATION DIAGNOSTICS
+  // ==========================================================================
+  describe("Phase 5.3 — Route Credential Hygiene, Profile Lookup & Correlation Diagnostics", () => {
+    const originalStabilityKey = process.env.STABILITY_API_KEY
+    const originalCfAccountId = process.env.CLOUDFLARE_ACCOUNT_ID
+    const originalCfApiToken = process.env.CLOUDFLARE_API_TOKEN
+
+    afterEach(() => {
+      if (originalStabilityKey !== undefined) {
+        process.env.STABILITY_API_KEY = originalStabilityKey
+      } else {
+        delete process.env.STABILITY_API_KEY
+      }
+      if (originalCfAccountId !== undefined) {
+        process.env.CLOUDFLARE_ACCOUNT_ID = originalCfAccountId
+      } else {
+        delete process.env.CLOUDFLARE_ACCOUNT_ID
+      }
+      if (originalCfApiToken !== undefined) {
+        process.env.CLOUDFLARE_API_TOKEN = originalCfApiToken
+      } else {
+        delete process.env.CLOUDFLARE_API_TOKEN
+      }
+    })
+
+    it("returns X-Request-Id header on 200 OK and matching X-Request-Id + requestId on error responses", async () => {
+      const mockSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+      mockGenerateAdvertisingVisual.mockResolvedValue(mockGeneratedVisual)
+
+      const okRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(okRes.status).toBe(200)
+      const okRequestId = okRes.headers.get("X-Request-Id")
+      expect(okRequestId).toBeTruthy()
+
+      mockGenerateAdvertisingVisual.mockRejectedValue(
+        new AdVisualGenerationError(
+          "Stability AI service is temporarily unavailable.",
+          502,
+          "UPSTREAM_SERVICE_UNAVAILABLE"
+        )
+      )
+      const errRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(errRes.status).toBe(502)
+      const errHeaderId = errRes.headers.get("X-Request-Id")
+      const errJson = await errRes.json()
+      expect(errHeaderId).toBeTruthy()
+      expect(errJson.requestId).toBe(errHeaderId)
+    })
+
+    it("returns 503 PROFILE_LOOKUP_FAILED on Supabase DB error without env key, preserves 404 on PGRST116, and falls back to env when DB fails", async () => {
+      delete process.env.STABILITY_API_KEY
+      const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+
+      const dbErrSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: null,
+            error: {
+              code: "XX000",
+              message: "connection refused at https://db.internal/pg"
+            }
+          })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(dbErrSupabase)
+
+      const failRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(failRes.status).toBe(503)
+      const failJson = await failRes.json()
+      expect(failJson.code).toBe("PROFILE_LOOKUP_FAILED")
+      expect(failJson.requestId).toBeTruthy()
+
+      // When env key exists, DB outage falls back gracefully to trimmed env key
+      process.env.STABILITY_API_KEY = "  sk-env-stability-fallback  "
+      mockGenerateAdvertisingVisual.mockResolvedValue(mockGeneratedVisual)
+
+      const fallbackRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(fallbackRes.status).toBe(200)
+      expect(mockGenerateAdvertisingVisual).toHaveBeenCalledWith(
+        expect.objectContaining({ apiKey: "sk-env-stability-fallback" })
+      )
+
+      // PGRST116 (missing profile row) still returns 404 PROFILE_NOT_FOUND
+      const missingRowSupabase = {
+        auth: {
+          getUser: jest.fn().mockResolvedValue({
+            data: { user: mockUser },
+            error: null
+          })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: null,
+            error: { code: "PGRST116", message: "Results contain 0 rows" }
+          })
+        })
+      }
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(missingRowSupabase)
+
+      const notFoundRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(notFoundRes.status).toBe(404)
+      expect((await notFoundRes.json()).code).toBe("PROFILE_NOT_FOUND")
+
+      const logged = JSON.stringify(consoleErrorSpy.mock.calls)
+      expect(logged).not.toContain("sk-env-stability-fallback")
+      expect(logged).not.toContain("https://db.internal")
+      consoleErrorSpy.mockRestore()
+    })
+
+    it("falls back when Stability profile key is whitespace-only, trims valid keys, and rejects malformed keys without invoking upstream", async () => {
+      process.env.STABILITY_API_KEY = "  sk-env-stability-clean  "
+      mockGenerateAdvertisingVisual.mockResolvedValue(mockGeneratedVisual)
+
+      // Whitespace-only profile key must not shadow env fallback
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue({
+        auth: {
+          getUser: jest.fn().mockResolvedValue({ data: { user: mockUser }, error: null })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: { ...mockProfile, stability_api_key: "   \t  " },
+            error: null
+          })
+        })
+      })
+
+      const wsFallbackRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(wsFallbackRes.status).toBe(200)
+      expect(mockGenerateAdvertisingVisual).toHaveBeenCalledWith(
+        expect.objectContaining({ apiKey: "sk-env-stability-clean" })
+      )
+
+      // Profile key with outer whitespace trims cleanly
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue({
+        auth: {
+          getUser: jest.fn().mockResolvedValue({ data: { user: mockUser }, error: null })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: { ...mockProfile, stability_api_key: "  sk-profile-trimmed \t " },
+            error: null
+          })
+        })
+      })
+
+      const trimmedRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(trimmedRes.status).toBe(200)
+      expect(mockGenerateAdvertisingVisual).toHaveBeenLastCalledWith(
+        expect.objectContaining({ apiKey: "sk-profile-trimmed" })
+      )
+
+      // Malformed profile key with embedded newline rejects immediately without upstream call
+      mockGenerateAdvertisingVisual.mockClear()
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue({
+        auth: {
+          getUser: jest.fn().mockResolvedValue({ data: { user: mockUser }, error: null })
+        },
+        from: jest.fn().mockReturnValue({
+          select: jest.fn().mockReturnThis(),
+          eq: jest.fn().mockReturnThis(),
+          single: jest.fn().mockResolvedValue({
+            data: { ...mockProfile, stability_api_key: "sk-bad\nX-Inject: 1" },
+            error: null
+          })
+        })
+      })
+
+      const malformedRes = await POST({
+        json: jest.fn().mockResolvedValue(validRequestBody)
+      } as unknown as Request)
+      expect(malformedRes.status).toBe(400)
+      expect((await malformedRes.json()).code).toBe("INVALID_API_KEY_OR_REQUEST")
+      expect(mockGenerateAdvertisingVisual).not.toHaveBeenCalled()
+    })
+
+    it("trims Cloudflare env credentials, rejects whitespace-only/malformed Cloudflare credentials, and redacts secrets on unexpected errors", async () => {
+      const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const cfBody = {
+        provider: "cloudflare" as const,
+        backgroundPrompt:
+          "Warm minimalist oak table bathed in natural sunlight with dark espresso studio tones and clean negative space on the right.",
+        format: "square" as const,
+        model: "@cf/black-forest-labs/flux-2-klein-9b" as const
+      }
+
+      ;(ssrModule.createServerClient as jest.Mock).mockReturnValue({
+        auth: {
+          getUser: jest.fn().mockResolvedValue({ data: { user: mockUser }, error: null })
+        }
+      })
+
+      // Whitespace-only -> 400 MISSING_API_KEY
+      process.env.CLOUDFLARE_ACCOUNT_ID = "   "
+      process.env.CLOUDFLARE_API_TOKEN = "\t\n"
+      const missingRes = await POST({
+        json: jest.fn().mockResolvedValue(cfBody)
+      } as unknown as Request)
+      expect(missingRes.status).toBe(400)
+      expect((await missingRes.json()).code).toBe("MISSING_API_KEY")
+
+      // Malformed token -> 400 INVALID_API_KEY_OR_REQUEST without invoking adapter
+      process.env.CLOUDFLARE_ACCOUNT_ID = "acct_cf_test_valid_123"
+      process.env.CLOUDFLARE_API_TOKEN = "cf_tok\nheader"
+      const malformedRes = await POST({
+        json: jest.fn().mockResolvedValue(cfBody)
+      } as unknown as Request)
+      expect(malformedRes.status).toBe(400)
+      expect((await malformedRes.json()).code).toBe("INVALID_API_KEY_OR_REQUEST")
+      expect(mockGenerateCloudflareVisual).not.toHaveBeenCalled()
+
+      // Trimmed credentials pass cleanly, and any unexpected exception echoing token/URL is sanitized
+      const secretAccount = "acct_cf_secret_trimmed_777"
+      const secretToken = "cf_secret_token_trimmed_888"
+      process.env.CLOUDFLARE_ACCOUNT_ID = `  ${secretAccount}  `
+      process.env.CLOUDFLARE_API_TOKEN = `\t${secretToken}\n`
+      mockGenerateCloudflareVisual.mockRejectedValue(
+        new Error(`Boom Bearer ${secretToken} acct ${secretAccount} https://cf.internal/fail`)
+      )
+
+      const unexpectedRes = await POST({
+        json: jest.fn().mockResolvedValue(cfBody)
+      } as unknown as Request)
+      expect(mockGenerateCloudflareVisual).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: secretAccount,
+          apiToken: secretToken
+        })
+      )
+      expect(unexpectedRes.status).toBe(500)
+      const unexpectedJson = await unexpectedRes.json()
+      expect(unexpectedJson.code).toBe("INTERNAL_ERROR")
+      expect(unexpectedJson.requestId).toBeTruthy()
+      expect(JSON.stringify(unexpectedJson)).not.toContain(secretAccount)
+      expect(JSON.stringify(unexpectedJson)).not.toContain(secretToken)
+
+      const logged = JSON.stringify(consoleErrorSpy.mock.calls)
+      expect(logged).not.toContain(secretAccount)
+      expect(logged).not.toContain(secretToken)
+      expect(logged).not.toContain("https://cf.internal")
+      consoleErrorSpy.mockRestore()
+    })
+  })
 })

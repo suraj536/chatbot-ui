@@ -491,4 +491,160 @@ describe("Checkpoint 1 — Cloudflare Workers AI FLUX.2 Klein 9B Adapter & Contr
       })
     })
   })
+
+  // ==========================================================================
+  // 5. PHASE 5.3 — CLOUDFLARE RELIABILITY, TIMEOUTS & CREDENTIAL HYGIENE
+  // ==========================================================================
+  describe("Phase 5.3 — Cloudflare Visual Timeout, Hygiene & Error Classification", () => {
+    it("trims whitespace from accountId and apiToken before calling endpoint", async () => {
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        text: async () =>
+          JSON.stringify({
+            success: true,
+            result: { image: pngBase64 },
+            errors: []
+          })
+      })
+
+      await generateCloudflareVisual({
+        request: validCloudflareRequest,
+        accountId: "  acct_trimmed_123456  ",
+        apiToken: "\t cf-trimmed-token \n",
+        fetchFn: mockFetch as any
+      })
+
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch.mock.calls[0][0]).toContain("/accounts/acct_trimmed_123456/")
+      expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe(
+        "Bearer cf-trimmed-token"
+      )
+    })
+
+    it("rejects whitespace-only credentials and malformed newline/space tokens without calling fetch", async () => {
+      const mockFetch = jest.fn()
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "   \t  ",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "MISSING_API_KEY"
+      })
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "cf-tok\nX-Inject: 1",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST"
+      })
+
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it("times out stalled binary arrayBuffer and JSON text bodies with 504 TIMEOUT and cancels streams", async () => {
+      const binaryCancel = jest.fn().mockResolvedValue(undefined)
+      const binaryHangFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => "image/png" },
+        body: { cancel: binaryCancel },
+        arrayBuffer: () => new Promise<ArrayBuffer>(() => {})
+      })
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "cf-tok",
+          fetchFn: binaryHangFetch as any,
+          timeoutMs: 25
+        })
+      ).rejects.toMatchObject({
+        status: 504,
+        code: "TIMEOUT"
+      })
+      expect(binaryCancel).toHaveBeenCalledTimes(1)
+
+      const jsonCancel = jest.fn().mockResolvedValue(undefined)
+      const jsonHangFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        headers: { get: () => "application/json" },
+        body: { cancel: jsonCancel },
+        text: () => new Promise<string>(() => {})
+      })
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "cf-tok",
+          fetchFn: jsonHangFetch as any,
+          timeoutMs: 25
+        })
+      ).rejects.toMatchObject({
+        status: 504,
+        code: "TIMEOUT"
+      })
+      expect(jsonCancel).toHaveBeenCalledTimes(1)
+    })
+
+    it("classifies HTTP 400 prompt errors as INVALID_REQUEST and 408/504 as 504 TIMEOUT", async () => {
+      const badParamFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        headers: { get: () => "application/json" },
+        text: async () =>
+          JSON.stringify({
+            success: false,
+            errors: [{ code: 7000, message: "Prompt character limit exceeded" }]
+          })
+      })
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "cf-tok",
+          fetchFn: badParamFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_REQUEST"
+      })
+
+      const gatewayTimeoutFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 504,
+        statusText: "Gateway Timeout",
+        headers: { get: () => "text/plain" },
+        text: async () => "Timed out"
+      })
+
+      await expect(
+        generateCloudflareVisual({
+          request: validCloudflareRequest,
+          accountId: "acct_1234567890abcdef",
+          apiToken: "cf-tok",
+          fetchFn: gatewayTimeoutFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 504,
+        code: "TIMEOUT"
+      })
+    })
+  })
 })

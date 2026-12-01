@@ -1,6 +1,12 @@
 import {
+  createCorrelationId,
+  sanitizeDiagnosticText
+} from "@/lib/server/adcraft/generate-ad-copy"
+import {
   AdVisualGenerationError,
-  generateAdvertisingVisual
+  generateAdvertisingVisual,
+  isMalformedCredentialString,
+  normalizeCredentialString
 } from "@/lib/server/adcraft/generate-ad-visual"
 import {
   generateCloudflareVisual,
@@ -23,17 +29,28 @@ import { NextResponse } from "next/server"
 
 export const runtime = "edge"
 
+function jsonWithRequestId(body: any, status: number, requestId: string) {
+  return NextResponse.json(body, {
+    status,
+    headers: { "X-Request-Id": requestId }
+  })
+}
+
 export async function POST(request: Request) {
+  const requestId = createCorrelationId()
+
   let jsonBody: any
   try {
     jsonBody = await request.json()
   } catch (err) {
-    return NextResponse.json(
+    return jsonWithRequestId(
       {
         message: "Invalid JSON in request body",
-        code: "INVALID_JSON"
+        code: "INVALID_JSON",
+        requestId
       },
-      { status: 400 }
+      400,
+      requestId
     )
   }
 
@@ -57,12 +74,14 @@ export async function POST(request: Request) {
   } = await supabase.auth.getUser()
 
   if (authError || !user) {
-    return NextResponse.json(
+    return jsonWithRequestId(
       {
         message: "Authentication required. Please log in to access the Advertisement Studio.",
-        code: "UNAUTHENTICATED"
+        code: "UNAUTHENTICATED",
+        requestId
       },
-      { status: 401 }
+      401,
+      requestId
     )
   }
 
@@ -74,13 +93,15 @@ export async function POST(request: Request) {
     const firstErrorMessage =
       validationResult.error.issues[0]?.message || "Invalid visual generation parameters"
 
-    return NextResponse.json(
+    return jsonWithRequestId(
       {
         message: firstErrorMessage,
         errors: errorDetails,
-        code: "VALIDATION_FAILED"
+        code: "VALIDATION_FAILED",
+        requestId
       },
-      { status: 400 }
+      400,
+      requestId
     )
   }
 
@@ -93,62 +114,150 @@ export async function POST(request: Request) {
   let stabilityApiKey = ""
   let cloudflareAccountId = ""
   let cloudflareApiToken = ""
+  const activeSecrets: string[] = []
 
   if (provider === "cloudflare") {
     cloudflareAccountId =
-      process.env[VALID_ENV_KEYS.CLOUDFLARE_ACCOUNT_ID] ||
-      process.env.CLOUDFLARE_ACCOUNT_ID ||
-      ""
+      normalizeCredentialString(
+        process.env[VALID_ENV_KEYS.CLOUDFLARE_ACCOUNT_ID]
+      ) || normalizeCredentialString(process.env.CLOUDFLARE_ACCOUNT_ID)
     cloudflareApiToken =
-      process.env[VALID_ENV_KEYS.CLOUDFLARE_API_TOKEN] ||
-      process.env.CLOUDFLARE_API_TOKEN ||
-      ""
+      normalizeCredentialString(
+        process.env[VALID_ENV_KEYS.CLOUDFLARE_API_TOKEN]
+      ) || normalizeCredentialString(process.env.CLOUDFLARE_API_TOKEN)
 
-    if (!cloudflareAccountId.trim() || !cloudflareApiToken.trim()) {
-      return NextResponse.json(
+    if (!cloudflareAccountId || !cloudflareApiToken) {
+      return jsonWithRequestId(
         {
           message:
             "Cloudflare Workers AI credentials are not configured on the server. Please contact your administrator or switch to Stability AI.",
-          code: "MISSING_API_KEY"
+          code: "MISSING_API_KEY",
+          requestId
         },
-        { status: 400 }
+        400,
+        requestId
       )
     }
+
+    if (
+      isMalformedCredentialString(cloudflareAccountId) ||
+      isMalformedCredentialString(cloudflareApiToken)
+    ) {
+      return jsonWithRequestId(
+        {
+          message:
+            "Cloudflare Workers AI credentials have an invalid format. Please verify your server credentials.",
+          code: "INVALID_API_KEY_OR_REQUEST",
+          requestId
+        },
+        400,
+        requestId
+      )
+    }
+
+    activeSecrets.push(cloudflareAccountId, cloudflareApiToken)
   } else {
+    const envStabilityKey =
+      normalizeCredentialString(process.env[VALID_ENV_KEYS.STABILITY_API_KEY]) ||
+      normalizeCredentialString(process.env.STABILITY_API_KEY)
+
     // Preserve exact Stability AI profile key lookup & env fallback
-    const { data: rawProfile } = await supabase
+    const { data: rawProfile, error: profileError } = await supabase
       .from("profiles")
       .select("stability_api_key")
       .eq("user_id", user.id)
       .single()
 
     const profile = rawProfile as { stability_api_key: string | null } | null
+    const hasDatabaseError =
+      Boolean(profileError) && profileError?.code !== "PGRST116"
 
-    if (!profile) {
-      return NextResponse.json(
+    if (hasDatabaseError) {
+      console.error("AdCraft Stability profile lookup error:", {
+        requestId,
+        provider,
+        modelId,
+        errorCategory: "PROFILE_LOOKUP_FAILED",
+        ...(typeof profileError?.code === "string"
+          ? { dbErrorCode: profileError.code }
+          : {}),
+        message:
+          sanitizeDiagnosticText(profileError?.message, {
+            secrets: envStabilityKey ? [envStabilityKey] : undefined,
+            maxLength: 150,
+            stripUrls: true
+          }) || "Profile lookup failed"
+      })
+
+      if (!envStabilityKey) {
+        return jsonWithRequestId(
+          {
+            message:
+              "Unable to verify your user profile due to a database error. Please try again shortly.",
+            code: "PROFILE_LOOKUP_FAILED",
+            requestId
+          },
+          503,
+          requestId
+        )
+      }
+
+      stabilityApiKey = envStabilityKey
+    } else if (!profile) {
+      return jsonWithRequestId(
         {
           message: "User profile not found. Please complete initial setup.",
-          code: "PROFILE_NOT_FOUND"
+          code: "PROFILE_NOT_FOUND",
+          requestId
         },
-        { status: 404 }
+        404,
+        requestId
       )
+    } else {
+      const normalizedProfileKey = normalizeCredentialString(
+        profile.stability_api_key
+      )
+      if (normalizedProfileKey && isMalformedCredentialString(normalizedProfileKey)) {
+        return jsonWithRequestId(
+          {
+            message:
+              "Stability AI API Key format is invalid. Please remove spaces or line breaks in Profile Settings.",
+            code: "INVALID_API_KEY_OR_REQUEST",
+            requestId
+          },
+          400,
+          requestId
+        )
+      }
+      stabilityApiKey = normalizedProfileKey || envStabilityKey
     }
 
-    stabilityApiKey =
-      profile.stability_api_key ||
-      process.env[VALID_ENV_KEYS.STABILITY_API_KEY] ||
-      process.env.STABILITY_API_KEY ||
-      ""
-
-    if (!stabilityApiKey || stabilityApiKey.trim() === "") {
-      return NextResponse.json(
+    if (!stabilityApiKey) {
+      return jsonWithRequestId(
         {
           message: "Stability AI API Key not found. Please set your key in Profile Settings.",
-          code: "MISSING_API_KEY"
+          code: "MISSING_API_KEY",
+          requestId
         },
-        { status: 400 }
+        400,
+        requestId
       )
     }
+
+    if (isMalformedCredentialString(stabilityApiKey)) {
+      return jsonWithRequestId(
+        {
+          message:
+            "Stability AI API Key format is invalid. Please verify your API key in Profile Settings.",
+          code: "INVALID_API_KEY_OR_REQUEST",
+          requestId
+        },
+        400,
+        requestId
+      )
+    }
+
+    activeSecrets.push(stabilityApiKey)
   }
 
   // 4. Verify Workspace Authorization (if workspaceId is provided)
@@ -162,17 +271,25 @@ export async function POST(request: Request) {
     const workspace = rawWorkspace as Tables<"workspaces"> | null
 
     if (wsError || !workspace || workspace.user_id !== user.id) {
-      return NextResponse.json(
+      return jsonWithRequestId(
         {
           message: "Unauthorized: You do not have access to the specified workspace.",
-          code: "FORBIDDEN_WORKSPACE"
+          code: "FORBIDDEN_WORKSPACE",
+          requestId
         },
-        { status: 403 }
+        403,
+        requestId
       )
     }
   }
 
   // 5. Generate Advertising Background Visual via Selected Provider Adapter
+  console.info("AdCraft visual request started:", {
+    requestId,
+    provider,
+    modelId
+  })
+
   try {
     const formatKey = validatedRequest.format || "square"
     const formatConfig = AD_FORMATS[formatKey]
@@ -224,35 +341,67 @@ export async function POST(request: Request) {
       }
     }
 
-    return NextResponse.json(responsePayload, { status: 200 })
+    return jsonWithRequestId(responsePayload, 200, requestId)
   } catch (error: any) {
     if (error instanceof AdVisualGenerationError) {
+      const safeMessage =
+        sanitizeDiagnosticText(error.message, {
+          secrets: activeSecrets,
+          maxLength: 300,
+          stripUrls: true
+        }) || "Visual generation failed. Please try again."
+
       console.error("AdVisualGenerationError:", {
+        requestId,
+        provider,
+        modelId,
         status: error.status,
         code: error.code,
-        message: error.message
+        ...(typeof error.upstreamStatus === "number"
+          ? { upstreamStatus: error.upstreamStatus }
+          : {}),
+        message: safeMessage
       })
 
-      return NextResponse.json(
+      return jsonWithRequestId(
         {
-          message: error.message,
-          code: error.code
+          message: safeMessage,
+          code: error.code,
+          requestId
         },
-        { status: error.status }
+        error.status,
+        requestId
       )
     }
 
+    const safeName =
+      sanitizeDiagnosticText(error?.name, {
+        secrets: activeSecrets,
+        maxLength: 64
+      }) || "Error"
+    const safeInternalMessage =
+      sanitizeDiagnosticText(error?.message, {
+        secrets: activeSecrets,
+        maxLength: 180,
+        stripUrls: true
+      }) || "Unexpected error"
+
     console.error("Unexpected advertisement visual generation error:", {
-      name: error?.name,
-      message: error?.message
+      requestId,
+      provider,
+      modelId,
+      name: safeName,
+      message: safeInternalMessage
     })
 
-    return NextResponse.json(
+    return jsonWithRequestId(
       {
         message: "An unexpected error occurred while generating advertising visual. Please try again.",
-        code: "INTERNAL_ERROR"
+        code: "INTERNAL_ERROR",
+        requestId
       },
-      { status: 500 }
+      500,
+      requestId
     )
   }
 }

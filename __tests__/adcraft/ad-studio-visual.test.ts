@@ -8,6 +8,7 @@ import {
   MAX_BACKGROUND_PROMPT_LENGTH,
   DEFAULT_VISUAL_PROVIDER,
   DEFAULT_VISUAL_MODEL,
+  CLIENT_VISUAL_REQUEST_TIMEOUT_MS,
   MAX_BACKGROUND_HISTORY,
   MAX_STABILITY_SEED,
   initialStudioConfig,
@@ -979,7 +980,7 @@ describe("Phase A4.3 — Stability AI Background Generation Integration", () => 
       })
 
       it("[A4.3-002] aborts pending background fetch on hook unmount and suppresses late post-unmount state updates", async () => {
-        let capturedSignal: AbortSignal | undefined
+        let capturedSignal: AbortSignal | null | undefined
         let resolveFetch: ((val: any) => void) | undefined
         const pendingPromise = new Promise(resolve => {
           resolveFetch = resolve
@@ -1464,6 +1465,163 @@ describe("Phase A4.3 — Stability AI Background Generation Integration", () => 
         expect(getByText("jpeg")).toBeTruthy()
         expect(getByText("1344 × 704")).toBeTruthy()
       })
+    })
+  })
+
+  // ==========================================================================
+  // PHASE 5.3 — CLIENT VISUAL TIMEOUT, ABORT CLEANUP & RETRY RECOVERY
+  // ==========================================================================
+  describe("Phase 5.3 — Client Visual Timeout & Recovery", () => {
+    afterEach(() => {
+      jest.useRealTimers()
+      global.fetch = originalFetch
+    })
+
+    it("aborts hung visual fetch after CLIENT_VISUAL_REQUEST_TIMEOUT_MS, clears loading state, and recovers cleanly on retry", async () => {
+      jest.useFakeTimers()
+
+      let capturedSignal: AbortSignal | null | undefined
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal
+        return new Promise(() => {}) // Simulate hung connection
+      }) as any
+
+      const { result } = renderHook(() =>
+        useAdStudio({
+          currentStep: 3,
+          config: {
+            ...initialStudioConfig,
+            productName: "Headphones",
+            productDescription: "Valid description"
+          },
+          generatedCopy: mockCopy,
+          editableCopy: validEditableCopy
+        })
+      )
+
+      let ok = true
+      await act(async () => {
+        const promise = result.current.handleGenerateVisual()
+        await jest.advanceTimersByTimeAsync(CLIENT_VISUAL_REQUEST_TIMEOUT_MS)
+        ok = await promise
+      })
+
+      expect(ok).toBe(false)
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(result.current.isGeneratingVisual).toBe(false)
+      expect(result.current.visualGenerationError).toContain("timed out after 45 seconds")
+
+      // Retry succeeds immediately once backend recovers
+      global.fetch = jest.fn().mockResolvedValue(createVisualSuccessResponse()) as any
+      await act(async () => {
+        ok = await result.current.handleGenerateVisual()
+      })
+
+      expect(ok).toBe(true)
+      expect(result.current.isGeneratingVisual).toBe(false)
+      expect(result.current.visualGenerationError).toBeNull()
+      expect(result.current.selectedBackground).toBeTruthy()
+    })
+
+    it("aborts hung res.json() stream parsing after client timeout and sanitizes HTML/secrets from visual errors", async () => {
+      jest.useFakeTimers()
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: () => new Promise(() => {}) // Hung body stream after 200 headers
+      }) as any
+
+      const { result } = renderHook(() =>
+        useAdStudio({
+          currentStep: 3,
+          config: {
+            ...initialStudioConfig,
+            productName: "Headphones",
+            productDescription: "Valid description"
+          },
+          generatedCopy: mockCopy,
+          editableCopy: validEditableCopy
+        })
+      )
+
+      await act(async () => {
+        const promise = result.current.handleGenerateVisual()
+        await jest.advanceTimersByTimeAsync(CLIENT_VISUAL_REQUEST_TIMEOUT_MS)
+        await promise
+      })
+
+      expect(result.current.isGeneratingVisual).toBe(false)
+      expect(result.current.visualGenerationError).toContain("timed out after 45 seconds")
+
+      jest.useRealTimers()
+
+      // HTML / token leakage in an API or network error is sanitized before surfacing in UI state
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 500,
+        json: async () => ({
+          message:
+            "<script>alert(1)</script>Upstream failed with Bearer sk-secret-123 at https://api.stability.ai/v2beta"
+        })
+      }) as any
+
+      await act(async () => {
+        await result.current.handleGenerateVisual()
+      })
+
+      expect(result.current.visualGenerationError).not.toContain("<script>")
+      expect(result.current.visualGenerationError).not.toContain("sk-secret-123")
+      expect(result.current.visualGenerationError).not.toContain("https://api.stability.ai")
+      expect(result.current.visualGenerationError).toContain("Bearer [REDACTED]")
+    })
+
+    it("clears active visual timeout and aborts pending visual request when reset() is called mid-flight", async () => {
+      jest.useFakeTimers()
+
+      let capturedSignal: AbortSignal | null | undefined
+      global.fetch = jest.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        capturedSignal = init?.signal
+        return new Promise(() => {})
+      }) as any
+
+      const { result } = renderHook(() =>
+        useAdStudio({
+          currentStep: 3,
+          config: {
+            ...initialStudioConfig,
+            productName: "Headphones",
+            productDescription: "Valid description"
+          },
+          generatedCopy: mockCopy,
+          editableCopy: validEditableCopy
+        })
+      )
+
+      let pendingPromise: Promise<boolean> | null = null
+      act(() => {
+        pendingPromise = result.current.handleGenerateVisual()
+      })
+
+      expect(result.current.isGeneratingVisual).toBe(true)
+      expect(capturedSignal?.aborted).toBe(false)
+
+      act(() => {
+        result.current.reset()
+      })
+
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(result.current.isGeneratingVisual).toBe(false)
+      expect(result.current.visualGenerationError).toBeNull()
+
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(CLIENT_VISUAL_REQUEST_TIMEOUT_MS + 1000)
+        await pendingPromise
+      })
+
+      // Stale aborted request must not re-populate error state after reset
+      expect(result.current.visualGenerationError).toBeNull()
+      expect(result.current.isGeneratingVisual).toBe(false)
     })
   })
 })

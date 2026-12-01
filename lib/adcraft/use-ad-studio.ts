@@ -90,6 +90,7 @@ export const DEFAULT_VISUAL_MODEL: SupportedVisualModel = "stability-image-ultra
 export const MAX_BACKGROUND_HISTORY = 6
 export const MAX_STABILITY_SEED = 4294967295
 export const CLIENT_COPY_REQUEST_TIMEOUT_MS = 65000
+export const CLIENT_VISUAL_REQUEST_TIMEOUT_MS = 45000
 export const RASTER_IMAGE_DATA_URL_REGEX =
   /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/i
 
@@ -802,6 +803,7 @@ export function useAdStudio(
   const visualGenerationSeqRef = useRef<number>(0)
   const isGeneratingVisualRef = useRef<boolean>(false)
   const visualAbortControllerRef = useRef<AbortController | null>(null)
+  const visualTimeoutIdRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const exportSeqRef = useRef<number>(0)
   const isExportingRef = useRef<boolean>(false)
   const pendingRevokeTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(
@@ -829,6 +831,10 @@ export function useAdStudio(
       if (copyAbortControllerRef.current) {
         copyAbortControllerRef.current.abort()
         copyAbortControllerRef.current = null
+      }
+      if (visualTimeoutIdRef.current !== null) {
+        clearTimeout(visualTimeoutIdRef.current)
+        visualTimeoutIdRef.current = null
       }
       if (visualAbortControllerRef.current) {
         visualAbortControllerRef.current.abort()
@@ -1825,6 +1831,9 @@ export function useAdStudio(
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null
       visualAbortControllerRef.current = controller
+      let clientTimeoutId: ReturnType<typeof setTimeout> | null = null
+      let clientTimedOut = false
+      let abortListener: (() => void) | null = null
 
       try {
         const payload: Record<string, any> = {
@@ -1846,12 +1855,39 @@ export function useAdStudio(
           payload.workspaceId = workspaceId
         }
 
-        const res = await fetch("/api/adcraft/generate-visual", {
+        const abortPromise =
+          controller !== null
+            ? new Promise<never>((_resolve, reject) => {
+                abortListener = () => {
+                  const abortErr = new Error("The operation was aborted.")
+                  abortErr.name = "AbortError"
+                  reject(abortErr)
+                }
+                if (controller.signal.aborted) {
+                  abortListener()
+                  return
+                }
+                controller.signal.addEventListener("abort", abortListener, {
+                  once: true
+                })
+                clientTimeoutId = setTimeout(() => {
+                  clientTimedOut = true
+                  controller.abort()
+                }, CLIENT_VISUAL_REQUEST_TIMEOUT_MS)
+                visualTimeoutIdRef.current = clientTimeoutId
+              })
+            : null
+
+        const fetchPromise = fetch("/api/adcraft/generate-visual", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
           ...(controller ? { signal: controller.signal } : {})
         })
+
+        const res = abortPromise
+          ? await Promise.race([fetchPromise, abortPromise])
+          : await fetchPromise
 
         if (seq !== visualGenerationSeqRef.current) {
           return false
@@ -1859,8 +1895,14 @@ export function useAdStudio(
 
         let data: any = null
         try {
-          data = await res.json()
-        } catch {
+          const jsonPromise = res.json()
+          data = abortPromise
+            ? await Promise.race([jsonPromise, abortPromise])
+            : await jsonPromise
+        } catch (jsonErr: any) {
+          if (clientTimedOut || jsonErr?.name === "AbortError") {
+            throw jsonErr
+          }
           data = null
         }
 
@@ -1869,11 +1911,16 @@ export function useAdStudio(
         }
 
         if (!res.ok || !data?.success) {
-          const errMsg =
+          const rawErrMsg =
             (typeof data?.message === "string" && data.message.trim()) ||
             (typeof data?.error === "string" && data.error.trim()) ||
             `Visual generation failed (${res.status})`
-          setVisualGenerationError(errMsg)
+          setVisualGenerationError(
+            sanitizeClientErrorMessage(
+              rawErrMsg,
+              `Visual generation failed (${res.status})`
+            )
+          )
           return false
         }
 
@@ -1941,20 +1988,41 @@ export function useAdStudio(
         if (seq !== visualGenerationSeqRef.current) {
           return false
         }
+        if (clientTimedOut) {
+          const timeoutSeconds = Math.max(
+            1,
+            Math.round(CLIENT_VISUAL_REQUEST_TIMEOUT_MS / 1000)
+          )
+          setVisualGenerationError(
+            `Background visual generation timed out after ${timeoutSeconds} seconds waiting for the server response. Please try again.`
+          )
+          return false
+        }
         if (err?.name === "AbortError") {
           setVisualGenerationError("Background generation was cancelled.")
           return false
         }
-        const msg =
-          typeof err?.message === "string" && err.message.trim()
-            ? err.message
-            : "Network error while generating background visual"
+        const msg = sanitizeClientErrorMessage(
+          err?.message,
+          "Network error while generating background visual"
+        )
         setVisualGenerationError(msg)
         return false
       } finally {
+        if (clientTimeoutId !== null) {
+          clearTimeout(clientTimeoutId)
+          if (visualTimeoutIdRef.current === clientTimeoutId) {
+            visualTimeoutIdRef.current = null
+          }
+        }
+        if (controller !== null && abortListener !== null) {
+          controller.signal.removeEventListener("abort", abortListener)
+        }
+        if (visualAbortControllerRef.current === controller) {
+          visualAbortControllerRef.current = null
+        }
         if (seq === visualGenerationSeqRef.current) {
           isGeneratingVisualRef.current = false
-          visualAbortControllerRef.current = null
           setIsGeneratingVisual(false)
         }
       }
@@ -2771,6 +2839,10 @@ export function useAdStudio(
     isExportingRef.current = false
     isCompositionCustomizedRef.current = false
     generatedCopyRef.current = null
+    if (visualTimeoutIdRef.current !== null) {
+      clearTimeout(visualTimeoutIdRef.current)
+      visualTimeoutIdRef.current = null
+    }
     if (visualAbortControllerRef.current) {
       visualAbortControllerRef.current.abort()
       visualAbortControllerRef.current = null

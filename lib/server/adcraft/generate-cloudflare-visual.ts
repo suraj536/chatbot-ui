@@ -1,4 +1,10 @@
-import { AdVisualGenerationError } from "@/lib/server/adcraft/generate-ad-visual"
+import {
+  AdVisualGenerationError,
+  VISUAL_UPSTREAM_TIMEOUT_MS,
+  executeBoundedVisualFetch,
+  isMalformedCredentialString,
+  normalizeCredentialString
+} from "@/lib/server/adcraft/generate-ad-visual"
 import {
   AD_FORMAT_CLOUDFLARE_FLUX_MAP,
   AdFormatName,
@@ -310,16 +316,20 @@ function classifyCloudflareUpstreamError(
     "Unknown upstream error"
   const lower = rawDetails.toLowerCase()
 
+  const isClientParameterStatus =
+    httpStatus === 400 || httpStatus === 404 || httpStatus === 422
+
   const isQuotaOrRate =
     httpStatus === 429 ||
     httpStatus === 402 ||
-    lower.includes("rate limit") ||
-    lower.includes("quota") ||
-    lower.includes("neuron") ||
-    lower.includes("limit exceeded") ||
-    lower.includes("insufficient") ||
     errCode === 3036 ||
-    errCode === 4006
+    errCode === 4006 ||
+    lower.includes("neuron") ||
+    (!isClientParameterStatus &&
+      (lower.includes("rate limit") ||
+        lower.includes("quota") ||
+        lower.includes("limit exceeded") ||
+        lower.includes("insufficient")))
 
   if (isQuotaOrRate) {
     return {
@@ -328,6 +338,15 @@ function classifyCloudflareUpstreamError(
       message:
         "Cloudflare Workers AI rate limit reached or free daily Neuron quota exhausted. Please try again later.",
       errorSummary: errCode ? `cf_code:${errCode}` : "rate_or_quota"
+    }
+  }
+
+  if (httpStatus === 408 || httpStatus === 504) {
+    return {
+      status: 504,
+      code: "TIMEOUT",
+      message: "Cloudflare Workers AI request timed out. Please try again.",
+      errorSummary: errCode ? `cf_code:${errCode}` : `http_${httpStatus}`
     }
   }
 
@@ -344,9 +363,16 @@ function classifyCloudflareUpstreamError(
   if (httpStatus === 400 || httpStatus === 404 || httpStatus === 422) {
     return {
       status: 400,
-      code: "INVALID_API_KEY_OR_REQUEST",
+      code:
+        httpStatus === 404
+          ? "UPSTREAM_MODEL_UNAVAILABLE"
+          : /api[_ ]?key|unauthorized|authentication|invalid token/.test(lower)
+            ? "INVALID_API_KEY_OR_REQUEST"
+            : "INVALID_REQUEST",
       message:
-        "Invalid Cloudflare Workers AI image generation request. Please check your prompt and format settings.",
+        httpStatus === 404
+          ? "Selected Cloudflare Workers AI model endpoint is unavailable. Please try again shortly."
+          : "Invalid Cloudflare Workers AI image generation request. Please check your prompt and format settings.",
       errorSummary: errCode ? `cf_code:${errCode}` : `http_${httpStatus}`
     }
   }
@@ -376,6 +402,8 @@ export interface GenerateCloudflareVisualParams {
   apiToken: string
   modelId?: SupportedCloudflareModel | string
   fetchFn?: typeof fetch
+  timeoutMs?: number
+  requestId?: string
 }
 
 /**
@@ -387,20 +415,28 @@ export async function generateCloudflareVisual({
   accountId,
   apiToken,
   modelId = "@cf/black-forest-labs/flux-2-klein-9b",
-  fetchFn
+  fetchFn,
+  timeoutMs = VISUAL_UPSTREAM_TIMEOUT_MS,
+  requestId
 }: GenerateCloudflareVisualParams): Promise<GeneratedAdVisual> {
-  const activeFetch =
-    fetchFn ||
-    (typeof fetch !== "undefined" ? fetch : (globalThis as any).fetch)
-
-  const cleanAccountId = (accountId || "").trim()
-  const cleanToken = (apiToken || "").trim()
+  const cleanAccountId = normalizeCredentialString(accountId)
+  const cleanToken = normalizeCredentialString(apiToken)
 
   if (!cleanAccountId || !cleanToken) {
     throw new AdVisualGenerationError(
       "Cloudflare Workers AI credentials are not configured on the server.",
       400,
-      "MISSING_API_KEY"
+      "MISSING_API_KEY",
+      { requestId }
+    )
+  }
+
+  if (isMalformedCredentialString(cleanToken)) {
+    throw new AdVisualGenerationError(
+      "Cloudflare Workers AI token format is invalid. Please verify your server Cloudflare credentials.",
+      400,
+      "INVALID_API_KEY_OR_REQUEST",
+      { requestId }
     )
   }
 
@@ -408,7 +444,8 @@ export async function generateCloudflareVisual({
     throw new AdVisualGenerationError(
       `Unsupported Cloudflare model '${modelId}'. Supported models are: ${SUPPORTED_CLOUDFLARE_MODELS.join(", ")}`,
       400,
-      "INVALID_MODEL"
+      "INVALID_MODEL",
+      { requestId }
     )
   }
 
@@ -425,63 +462,34 @@ export async function generateCloudflareVisual({
   formData.append("width", String(dimensions.width))
   formData.append("height", String(dimensions.height))
 
-  const controller = new AbortController()
-  const timeoutId = setTimeout(() => controller.abort(), 30000)
-
-  let response: Response
-  try {
-    response = await activeFetch(endpoint, {
+  const { response, arrayBuffer, parsedJson } = await executeBoundedVisualFetch({
+    fetchFn,
+    url: endpoint,
+    init: {
       method: "POST",
       headers: {
         Authorization: `Bearer ${cleanToken}`
       },
-      body: formData,
-      signal: controller.signal
-    })
-  } catch (err: any) {
-    clearTimeout(timeoutId)
-    if (err?.name === "AbortError") {
-      throw new AdVisualGenerationError(
-        "Cloudflare Workers AI request timed out after 30 seconds. Please try again.",
-        504,
-        "TIMEOUT"
-      )
-    }
-    throw new AdVisualGenerationError(
-      "Failed to connect to Cloudflare Workers AI service. Please try again.",
-      502,
-      "UPSTREAM_NETWORK_ERROR"
-    )
-  } finally {
-    clearTimeout(timeoutId)
-  }
-
-  const contentType =
-    (typeof response.headers?.get === "function"
-      ? response.headers.get("content-type")
-      : "")?.toLowerCase() || ""
+      body: formData
+    },
+    timeoutMs,
+    providerLabel: "Cloudflare Workers AI",
+    readBodyAs: "cloudflare",
+    secretsToRedact: [cleanAccountId, cleanToken],
+    requestId
+  })
 
   // Handle non-2xx upstream responses safely without logging secrets or tokens
   if (!response.ok) {
-    let errorData: any = null
-    try {
-      if (typeof response.text === "function") {
-        const errorText = await response.text()
-        errorData = JSON.parse(errorText)
-      } else if (typeof response.json === "function") {
-        errorData = await response.json()
-      }
-    } catch {
-      errorData = null
-    }
-
     const classified = classifyCloudflareUpstreamError(
       response.status,
-      errorData,
+      parsedJson,
       response.statusText || ""
     )
 
     console.error("Upstream Cloudflare Workers AI error:", {
+      ...(requestId ? { requestId } : {}),
+      modelId,
       status: response.status,
       code: classified.code,
       summary: classified.errorSummary
@@ -490,24 +498,14 @@ export async function generateCloudflareVisual({
     throw new AdVisualGenerationError(
       classified.message,
       classified.status,
-      classified.code
+      classified.code,
+      { requestId, upstreamStatus: response.status }
     )
   }
 
   // Handle direct binary image responses if upstream returns image/*
-  if (contentType.startsWith("image/") && typeof response.arrayBuffer === "function") {
-    let buffer: ArrayBuffer
-    try {
-      buffer = await response.arrayBuffer()
-    } catch {
-      throw new AdVisualGenerationError(
-        "Failed to read binary image response from Cloudflare Workers AI.",
-        502,
-        "UPSTREAM_NETWORK_ERROR"
-      )
-    }
-
-    const bytes = new Uint8Array(buffer)
+  if (arrayBuffer !== undefined) {
+    const bytes = new Uint8Array(arrayBuffer)
     const detectedFormat = detectRasterFormatFromBytes(bytes)
     const base64 = bytesToBase64(bytes)
 
@@ -527,7 +525,8 @@ export async function generateCloudflareVisual({
       throw new AdVisualGenerationError(
         `Generated image payload failed validation: ${issues}`,
         502,
-        "SCHEMA_VALIDATION_ERROR"
+        "SCHEMA_VALIDATION_ERROR",
+        { requestId, upstreamStatus: response.status }
       )
     }
 
@@ -535,26 +534,19 @@ export async function generateCloudflareVisual({
   }
 
   // Default Cloudflare Workers AI JSON envelope: { result: { image }, success, errors, messages }
-  let data: any = null
-  try {
-    if (typeof response.text === "function") {
-      const responseText = await response.text()
-      data = JSON.parse(responseText)
-    } else if (typeof response.json === "function") {
-      data = await response.json()
-    }
-  } catch {
-    data = null
-  }
+  const data = parsedJson
 
   if (!data || typeof data !== "object" || Array.isArray(data)) {
     console.error("Cloudflare returned non-JSON or invalid object response:", {
+      ...(requestId ? { requestId } : {}),
+      modelId,
       status: response.status
     })
     throw new AdVisualGenerationError(
       "Cloudflare Workers AI returned an invalid or unparseable response. Please try again.",
       502,
-      "MALFORMED_AI_RESPONSE"
+      "MALFORMED_AI_RESPONSE",
+      { requestId, upstreamStatus: response.status }
     )
   }
 
@@ -568,6 +560,8 @@ export async function generateCloudflareVisual({
       "Generation rejected"
     )
     console.error("Cloudflare returned generation failure payload:", {
+      ...(requestId ? { requestId } : {}),
+      modelId,
       code: classified.code,
       summary: classified.errorSummary
     })
@@ -576,7 +570,8 @@ export async function generateCloudflareVisual({
         ? classified.message
         : "Cloudflare Workers AI was unable to generate the image. Please try a different prompt.",
       classified.status === 429 ? 429 : 502,
-      classified.status === 429 ? classified.code : "GENERATION_REJECTED"
+      classified.status === 429 ? classified.code : "GENERATION_REJECTED",
+      { requestId, upstreamStatus: response.status }
     )
   }
 
@@ -599,7 +594,8 @@ export async function generateCloudflareVisual({
     throw new AdVisualGenerationError(
       `Generated image payload failed validation: ${issues}`,
       502,
-      "SCHEMA_VALIDATION_ERROR"
+      "SCHEMA_VALIDATION_ERROR",
+      { requestId, upstreamStatus: response.status }
     )
   }
 

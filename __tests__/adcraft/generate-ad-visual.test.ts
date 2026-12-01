@@ -568,4 +568,271 @@ describe("AdCraft AI — Phase A2 Visual Generation Unit Tests", () => {
       expect(validated.success).toBe(true)
     })
   })
+
+  // ==========================================================================
+  // 5. PHASE 5.3 — RELIABILITY, TIMEOUTS, CREDENTIAL HYGIENE & DIAGNOSTICS
+  // ==========================================================================
+  describe("Phase 5.3 — Stability Adapter Reliability, Timeouts & Error Hygiene", () => {
+    it("trims whitespace around valid Stability API key before sending Authorization header", async () => {
+      const mockFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify(validStabilityOutput)
+      })
+
+      await generateAdvertisingVisual({
+        request: validVisualRequest,
+        apiKey: "   sk-trimmed-stability-key \t ",
+        fetchFn: mockFetch as any
+      })
+
+      expect(mockFetch).toHaveBeenCalledTimes(1)
+      expect(mockFetch.mock.calls[0][1].headers.Authorization).toBe(
+        "Bearer sk-trimmed-stability-key"
+      )
+    })
+
+    it("rejects whitespace-only API key as MISSING_API_KEY and malformed newline/space keys as INVALID_API_KEY_OR_REQUEST without calling fetch", async () => {
+      const mockFetch = jest.fn()
+
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: "   \t\n  ",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "MISSING_API_KEY"
+      })
+
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: "sk-bad\nX-Injected: true",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST"
+      })
+
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: "Bearer sk-with-space",
+          fetchFn: mockFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST"
+      })
+
+      expect(mockFetch).not.toHaveBeenCalled()
+    })
+
+    it("enforces timeout when response headers arrive but body read stalls and cancels stream", async () => {
+      const cancelMock = jest.fn().mockResolvedValue(undefined)
+      let capturedSignal: AbortSignal | null | undefined
+
+      const stalledBodyFetch = jest.fn().mockImplementation((_url, init) => {
+        capturedSignal = init?.signal
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          headers: { get: () => "application/json" },
+          body: { cancel: cancelMock },
+          text: () => new Promise<string>(() => {}) // stalls after 200 OK headers
+        })
+      })
+
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: "test-stability-key",
+          fetchFn: stalledBodyFetch as any,
+          timeoutMs: 25,
+          requestId: "req-body-timeout-1"
+        })
+      ).rejects.toMatchObject({
+        status: 504,
+        code: "TIMEOUT",
+        requestId: "req-body-timeout-1"
+      })
+
+      expect(capturedSignal?.aborted).toBe(true)
+      expect(cancelMock).toHaveBeenCalledTimes(1)
+    })
+
+    it("handles response body stream failure cleanly with 502 UPSTREAM_NETWORK_ERROR and cancels stream", async () => {
+      const cancelMock = jest.fn().mockResolvedValue(undefined)
+      const streamErrorFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        body: { cancel: cancelMock },
+        text: jest
+          .fn()
+          .mockRejectedValue(
+            new Error("stream reset reading https://api.stability.ai/secret sk-leak-1234")
+          )
+      })
+
+      try {
+        await generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: "sk-leak-1234",
+          fetchFn: streamErrorFetch as any
+        })
+        fail("Expected stream error")
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(AdVisualGenerationError)
+        expect(err.status).toBe(502)
+        expect(err.code).toBe("UPSTREAM_NETWORK_ERROR")
+        expect(err.message).not.toContain("sk-leak-1234")
+        expect(err.message).not.toContain("api.stability.ai")
+        expect(cancelMock).toHaveBeenCalledTimes(1)
+      }
+    })
+
+    it("distinguishes HTTP 400/422 parameter errors from auth errors, handles 403 moderation, 408/504/502, and redacts secrets in logs", async () => {
+      const consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      const secretKey = "sk-stability-secret-value-999"
+
+      // 400 invalid parameters -> INVALID_REQUEST (does not tell user to change API key)
+      const badParamsFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        text: async () =>
+          JSON.stringify({
+            name: "bad_request",
+            errors: [
+              `aspect_ratio parameter invalid at https://api.stability.ai/v2beta with ${secretKey}`
+            ]
+          })
+      })
+
+      try {
+        await generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: badParamsFetch as any,
+          requestId: "req-400-params"
+        })
+        fail("Should throw INVALID_REQUEST")
+      } catch (err: any) {
+        expect(err).toMatchObject({
+          status: 400,
+          code: "INVALID_REQUEST",
+          requestId: "req-400-params"
+        })
+        expect(err.message).not.toContain("verify your API key")
+        expect(err.message).not.toContain(secretKey)
+      }
+
+      // 400 explicitly reporting invalid API key -> INVALID_API_KEY_OR_REQUEST
+      const badKey400Fetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 400,
+        statusText: "Bad Request",
+        text: async () =>
+          JSON.stringify({
+            errors: ["Invalid API key provided in request."]
+          })
+      })
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: badKey400Fetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST"
+      })
+
+      // 403 moderation -> GENERATION_REJECTED (not bogus API key failure)
+      const moderationFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 403,
+        statusText: "Forbidden",
+        text: async () =>
+          JSON.stringify({
+            errors: ["Request flagged by content moderation policy."]
+          })
+      })
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: moderationFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 400,
+        code: "GENERATION_REJECTED"
+      })
+
+      // 502 Bad Gateway -> 502 UPSTREAM_SERVICE_UNAVAILABLE
+      const badGatewayFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 502,
+        statusText: "Bad Gateway",
+        text: async () => "<html>502 Bad Gateway</html>"
+      })
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: badGatewayFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 502,
+        code: "UPSTREAM_SERVICE_UNAVAILABLE"
+      })
+
+      // 504 Gateway Timeout -> 504 TIMEOUT
+      const gatewayTimeoutFetch = jest.fn().mockResolvedValue({
+        ok: false,
+        status: 504,
+        statusText: "Gateway Timeout",
+        text: async () => "Gateway Timeout"
+      })
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: gatewayTimeoutFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 504,
+        code: "TIMEOUT"
+      })
+
+      // 200 OK errors array containing key/URL -> sanitized in console.error
+      const payloadRejectionFetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            errors: [`Rejected using Bearer ${secretKey} at https://internal.example/run`]
+          })
+      })
+      await expect(
+        generateAdvertisingVisual({
+          request: validVisualRequest,
+          apiKey: secretKey,
+          fetchFn: payloadRejectionFetch as any
+        })
+      ).rejects.toMatchObject({
+        status: 502,
+        code: "GENERATION_REJECTED"
+      })
+
+      const logged = JSON.stringify(consoleErrorSpy.mock.calls)
+      expect(logged).not.toContain(secretKey)
+      expect(logged).not.toContain("https://api.stability.ai")
+      expect(logged).not.toContain("https://internal.example")
+      consoleErrorSpy.mockRestore()
+    })
+  })
 })
