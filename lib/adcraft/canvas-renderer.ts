@@ -331,10 +331,65 @@ export async function renderAdCompositionToCanvas(
       if (scrim.direction === "bottom-to-top") {
         const startAlpha = peakOverride !== undefined ? peakOverride : 0.78
         const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.58).toFixed(3)) : 0.45
+        const hl = layout.elements.headline
+        const pt = layout.elements.primaryText
+        const hlBottom = hl.y + hl.height
+        const hasDualEdgeCoverage =
+          scrim.y <= hl.y &&
+          scrim.y + scrim.height >= pt.y &&
+          hlBottom < pt.y
+
         gradient = ctx.createLinearGradient(0, scrim.y + scrim.height, 0, scrim.y)
         gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
-        gradient.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
-        gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+
+        if (hasDualEdgeCoverage) {
+          const scrimSpan = Math.max(1, scrim.height)
+          const scrimBottom = scrim.y + scrim.height
+          const toOffset = (yPos: number) =>
+            Math.max(0, Math.min(1, Number(((scrimBottom - yPos) / scrimSpan).toFixed(4))))
+
+          const bottomSolidY = pt.y + Math.round(pt.height * 0.35)
+          const bottomFadeEndY = Math.max(
+            hlBottom + 24,
+            pt.y - Math.round(canvas.height * 0.06)
+          )
+          const topFadeStartY = Math.min(
+            pt.y - 24,
+            hlBottom + Math.round(canvas.height * 0.05)
+          )
+
+          const rawBottomMid = Math.max(0.05, Math.min(0.4, toOffset(bottomSolidY)))
+          const rawTopHold = Math.min(
+            0.96,
+            Math.max(rawBottomMid + 0.12, toOffset(hlBottom))
+          )
+          const bottomZero = Math.max(
+            rawBottomMid + 0.02,
+            Math.min(rawTopHold - 0.04, toOffset(bottomFadeEndY))
+          )
+          const topZero = Math.min(
+            rawTopHold - 0.02,
+            Math.max(bottomZero, toOffset(topFadeStartY))
+          )
+
+          const bottomMidAlpha =
+            peakOverride !== undefined ? Number((peakOverride * 0.65).toFixed(3)) : 0.52
+          const topHoldAlpha =
+            peakOverride !== undefined ? Number((peakOverride * 0.72).toFixed(3)) : 0.56
+          const topEdgeAlpha =
+            peakOverride !== undefined ? Number((peakOverride * 0.85).toFixed(3)) : 0.66
+
+          gradient.addColorStop(rawBottomMid, `rgba(${r}, ${g}, ${b}, ${bottomMidAlpha})`)
+          gradient.addColorStop(bottomZero, `rgba(${r}, ${g}, ${b}, 0)`)
+          if (topZero > bottomZero) {
+            gradient.addColorStop(topZero, `rgba(${r}, ${g}, ${b}, 0)`)
+          }
+          gradient.addColorStop(rawTopHold, `rgba(${r}, ${g}, ${b}, ${topHoldAlpha})`)
+          gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, ${topEdgeAlpha})`)
+        } else {
+          gradient.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
+          gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
+        }
       } else if (scrim.direction === "left-to-right") {
         const startAlpha = peakOverride !== undefined ? peakOverride : 0.85
         const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.65).toFixed(3)) : 0.55
@@ -351,8 +406,10 @@ export async function renderAdCompositionToCanvas(
         gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
       } else {
         const startAlpha = peakOverride !== undefined ? peakOverride : 0.65
+        const midAlpha = peakOverride !== undefined ? Number((peakOverride * 0.62).toFixed(3)) : 0.4
         gradient = ctx.createLinearGradient(0, scrim.y, 0, scrim.y + scrim.height)
         gradient.addColorStop(0, `rgba(${r}, ${g}, ${b}, ${startAlpha})`)
+        gradient.addColorStop(0.55, `rgba(${r}, ${g}, ${b}, ${midAlpha})`)
         gradient.addColorStop(1, `rgba(${r}, ${g}, ${b}, 0)`)
       }
 

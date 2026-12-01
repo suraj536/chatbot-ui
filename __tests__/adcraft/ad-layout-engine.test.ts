@@ -910,4 +910,470 @@ describe("AdCraft Phase A3: Ad Layout Engine & Composition Utilities", () => {
       }
     })
   })
+
+  describe("14. Phase 5.1 — Typography Scale & Bounded Region Geometry", () => {
+    const formats: AdFormatName[] = ["square", "portrait", "story", "landscape"]
+
+    it("preserves default scale geometry on square/portrait and scales text-region heights proportionally through fontScale 1.25", () => {
+      for (const format of formats) {
+        const atDefault = calculateAdLayout({
+          ...baseInput,
+          format,
+          description: "Acoustic precision engineered for all-day comfort.",
+          styling: {
+            ...baseInput.styling,
+            fontScale: 1
+          }
+        })
+        const atHigh = calculateAdLayout({
+          ...baseInput,
+          format,
+          description: "Acoustic precision engineered for all-day comfort.",
+          styling: {
+            ...baseInput.styling,
+            fontScale: 1.2
+          }
+        })
+        const atMax = calculateAdLayout({
+          ...baseInput,
+          format,
+          description: "Acoustic precision engineered for all-day comfort.",
+          styling: {
+            ...baseInput.styling,
+            fontScale: 1.25
+          }
+        })
+
+        expect(atMax.elements.headline.fontSize).toBeGreaterThan(
+          atHigh.elements.headline.fontSize
+        )
+        expect(atHigh.elements.headline.fontSize).toBeGreaterThan(
+          atDefault.elements.headline.fontSize
+        )
+
+        expect(atMax.elements.headline.height).toBeGreaterThan(
+          atDefault.elements.headline.height
+        )
+        expect(atMax.elements.primaryText.height).toBeGreaterThan(
+          atDefault.elements.primaryText.height
+        )
+        expect(atMax.elements.description!.height).toBeGreaterThan(
+          atDefault.elements.description!.height
+        )
+      }
+
+      const squareDefault = calculateAdLayout({
+        ...baseInput,
+        format: "square",
+        styling: { ...baseInput.styling, fontScale: 1 }
+      })
+      expect(squareDefault.elements.headline.height).toBe(120)
+
+      const portraitDefault = calculateAdLayout({
+        ...baseInput,
+        format: "portrait",
+        styling: { ...baseInput.styling, fontScale: 1 }
+      })
+      expect(portraitDefault.elements.headline.height).toBe(130)
+    })
+
+    it("keeps all regions within safe margins and collision-free across all formats at max fontScale, relaxed spacing, logo, description, and badge", () => {
+      for (const format of formats) {
+        const layout = calculateAdLayout(
+          {
+            ...baseInput,
+            format,
+            logoImage: "data:image/png;base64,iVBORw0KGgo=",
+            description: "Studio-grade drivers with adaptive hybrid cancellation.",
+            price: "$199",
+            offer: "Launch Deal",
+            styling: {
+              ...baseInput.styling,
+              fontScale: 1.25,
+              spacing: "relaxed"
+            }
+          },
+          {
+            background: { width: 1200, height: 1200 },
+            product: { width: 800, height: 800 },
+            logo: { width: 200, height: 70 }
+          }
+        )
+
+        const { safeMargins, dimensions } = layout
+        const minX = safeMargins.left
+        const maxX = dimensions.width - safeMargins.right
+        const minY = safeMargins.top
+        const maxY = dimensions.height - safeMargins.bottom
+
+        const elements = [
+          layout.elements.logo,
+          layout.elements.headline,
+          layout.elements.primaryText,
+          layout.elements.description,
+          layout.elements.product,
+          layout.elements.badge,
+          layout.elements.ctaButton
+        ].filter(Boolean) as Array<{
+          x: number
+          y: number
+          width: number
+          height: number
+        }>
+
+        for (const el of elements) {
+          expect(el.x).toBeGreaterThanOrEqual(minX)
+          expect(el.y).toBeGreaterThanOrEqual(minY)
+          expect(el.x + el.width).toBeLessThanOrEqual(maxX)
+          expect(el.y + el.height).toBeLessThanOrEqual(maxY)
+        }
+
+        for (let i = 0; i < elements.length; i++) {
+          for (let j = i + 1; j < elements.length; j++) {
+            const a = elements[i]
+            const b = elements[j]
+            const overlapX = a.x < b.x + b.width && a.x + a.width > b.x
+            const overlapY = a.y < b.y + b.height && a.y + a.height > b.y
+            expect(overlapX && overlapY).toBe(false)
+          }
+        }
+      }
+    })
+
+    it("lets multi-line scaled headlines and primary text render at preferred fontScale in Canvas without TEXT_OVERFLOW", async () => {
+      const originalImage = global.Image
+      class MockImage {
+        crossOrigin = ""
+        naturalWidth = 1200
+        naturalHeight = 1200
+        width = 1200
+        height = 1200
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(_val: string) {
+          setTimeout(() => this.onload?.(), 0)
+        }
+      }
+      global.Image = MockImage as any
+
+      let fontNow = "normal 16px sans-serif"
+      let renderedDraws: Array<{ text: string; font: string }> = []
+      const mockCtx = {
+        get font() {
+          return fontNow
+        },
+        set font(val: string) {
+          fontNow = val
+        },
+        imageSmoothingEnabled: true,
+        imageSmoothingQuality: "high",
+        fillStyle: "#000000",
+        textAlign: "left",
+        textBaseline: "top",
+        shadowColor: "",
+        shadowBlur: 0,
+        shadowOffsetX: 0,
+        shadowOffsetY: 0,
+        save: jest.fn(),
+        restore: jest.fn(),
+        beginPath: jest.fn(),
+        roundRect: jest.fn(),
+        fill: jest.fn(),
+        drawImage: jest.fn(),
+        fillRect: jest.fn(),
+        fillText: jest.fn((text: string) => {
+          renderedDraws.push({ text, font: fontNow })
+        }),
+        measureText: (text: string) => {
+          const match = fontNow.match(/(\d+)px/)
+          const size = match ? parseInt(match[1], 10) : 16
+          return { width: text.length * (size * 0.5) } as TextMetrics
+        },
+        createLinearGradient: () => ({ addColorStop: jest.fn() }),
+        createRadialGradient: () => ({ addColorStop: jest.fn() })
+      }
+      const mockCanvas = {
+        width: 0,
+        height: 0,
+        getContext: jest.fn(() => mockCtx)
+      } as unknown as HTMLCanvasElement
+
+      try {
+        for (const format of formats) {
+          renderedDraws = []
+          const rendered = await renderAdCompositionToCanvas(
+            {
+              ...baseInput,
+              format,
+              headline: "Pure Wireless Sound Engineered Today",
+              primaryText:
+                "Crafted with adaptive acoustic drivers for studio-grade clarity everywhere you listen.",
+              description: "40h battery and USB-C fast charging.",
+              styling: {
+                ...baseInput.styling,
+                fontScale: 1.25
+              }
+            },
+            mockCanvas
+          )
+
+          const expectedHeadlinePx = rendered.layout.elements.headline.fontSize
+          const expectedPrimaryPx = rendered.layout.elements.primaryText.fontSize
+          const headlineDraws = renderedDraws.filter(
+            d => d.font.startsWith("bold ") && d.font.includes(`${expectedHeadlinePx}px`)
+          )
+          expect(headlineDraws.length).toBeGreaterThanOrEqual(2)
+          expect(headlineDraws.map(d => d.text).join(" ")).toBe(
+            "Pure Wireless Sound Engineered Today"
+          )
+
+          const primaryDraws = renderedDraws.filter(d =>
+            d.font.startsWith(`500 ${expectedPrimaryPx}px`)
+          )
+          expect(primaryDraws.length).toBeGreaterThanOrEqual(2)
+        }
+
+        // Constrained landscape (logo + relaxed + description + badge + fontScale 1.25) completes without TEXT_OVERFLOW
+        renderedDraws = []
+        const constrained = await renderAdCompositionToCanvas(
+          {
+            ...baseInput,
+            format: "landscape",
+            logoImage: "data:image/png;base64,iVBORw0KGgo=",
+            headline: "Pure Wireless Sound Today",
+            primaryText: "Adaptive noise cancellation with studio audio clarity.",
+            description: "40h battery and fast USB-C charge.",
+            badgeText: "$199 • SAVE 20%",
+            styling: {
+              ...baseInput.styling,
+              spacing: "relaxed",
+              fontScale: 1.25
+            }
+          },
+          mockCanvas
+        )
+        expect(renderedDraws.some(d => d.text.includes("Pure Wireless"))).toBe(true)
+        expect(
+          constrained.layout.elements.badge!.y + constrained.layout.elements.badge!.height
+        ).toBeLessThan(constrained.layout.elements.ctaButton.y)
+      } finally {
+        global.Image = originalImage
+      }
+    })
+  })
+
+  describe("15. Phase 5.1 — Headline Legibility & Scrim Protection", () => {
+    const verticalFormats: AdFormatName[] = ["square", "portrait", "story"]
+
+    it("covers both top headline and bottom copy inside scrim bounds under default, bottom, and center placements", () => {
+      const placements: Array<"bottom" | "center"> = ["bottom", "center"]
+
+      for (const format of verticalFormats) {
+        // Undefined styling -> defaults to bottom
+        const defaultLayout = calculateAdLayout({
+          ...baseInput,
+          format,
+          description: "Balanced studio acoustics."
+        })
+        const defaultScrim = defaultLayout.elements.scrim!
+        expect(defaultScrim.direction).toBe("bottom-to-top")
+        expect(defaultScrim.y).toBeLessThanOrEqual(defaultLayout.elements.headline.y)
+        expect(defaultScrim.y + defaultScrim.height).toBeGreaterThanOrEqual(
+          defaultLayout.elements.headline.y + defaultLayout.elements.headline.height
+        )
+        expect(defaultScrim.y + defaultScrim.height).toBeGreaterThanOrEqual(
+          defaultLayout.elements.primaryText.y + defaultLayout.elements.primaryText.height
+        )
+        expect(
+          defaultLayout.elements.headline.y + defaultLayout.elements.headline.height
+        ).toBeLessThan(defaultLayout.elements.product.y)
+
+        for (const textPlacement of placements) {
+          const layout = calculateAdLayout({
+            ...baseInput,
+            format,
+            description: "Balanced studio acoustics.",
+            styling: {
+              ...baseInput.styling,
+              textPlacement
+            }
+          })
+          const scrim = layout.elements.scrim!
+          expect(scrim.direction).toBe("bottom-to-top")
+          expect(scrim.y).toBeLessThanOrEqual(layout.elements.headline.y)
+          expect(scrim.y + scrim.height).toBeGreaterThanOrEqual(
+            layout.elements.headline.y + layout.elements.headline.height
+          )
+          expect(scrim.y + scrim.height).toBeGreaterThanOrEqual(
+            layout.elements.primaryText.y + layout.elements.primaryText.height
+          )
+        }
+      }
+    })
+
+    it("extends top-to-bottom scrim cleanly past headline, primaryText, and description in top placement", () => {
+      for (const format of verticalFormats) {
+        const layout = calculateAdLayout({
+          ...baseInput,
+          format,
+          logoImage: "data:image/png;base64,iVBORw0KGgo=",
+          description: "Top-stacked copy readability check.",
+          styling: {
+            ...baseInput.styling,
+            textPlacement: "top",
+            fontScale: 1.2
+          }
+        })
+
+        const scrim = layout.elements.scrim!
+        const desc = layout.elements.description!
+        expect(scrim.direction).toBe("top-to-bottom")
+        expect(scrim.y).toBe(0)
+        expect(scrim.height).toBeGreaterThanOrEqual(desc.y + desc.height)
+        expect(layout.elements.headline.y).toBeGreaterThanOrEqual(scrim.y)
+      }
+    })
+
+    it("keeps landscape side scrim protecting the full copy column across bottom, center, and right placements", () => {
+      for (const textPlacement of ["bottom", "center", "right"] as const) {
+        const layout = calculateAdLayout({
+          ...baseInput,
+          format: "landscape",
+          description: "Landscape split-screen protection check.",
+          styling: {
+            ...baseInput.styling,
+            textPlacement
+          }
+        })
+        const scrim = layout.elements.scrim!
+        const hl = layout.elements.headline
+        expect(scrim.direction).toBe(
+          textPlacement === "right" ? "right-to-left" : "left-to-right"
+        )
+        expect(scrim.y).toBe(0)
+        expect(scrim.height).toBe(layout.dimensions.height)
+        expect(hl.x).toBeGreaterThanOrEqual(scrim.x)
+        expect(hl.x + hl.width).toBeLessThanOrEqual(scrim.x + scrim.width)
+      }
+    })
+
+    it("renders single-gradient dual-edge scrim stops that darken top headline & bottom copy while keeping middle transparent", async () => {
+      const originalImage = global.Image
+      class MockImage {
+        crossOrigin = ""
+        naturalWidth = 1080
+        naturalHeight = 1920
+        width = 1080
+        height = 1920
+        onload: (() => void) | null = null
+        onerror: (() => void) | null = null
+        set src(_val: string) {
+          setTimeout(() => this.onload?.(), 0)
+        }
+      }
+      global.Image = MockImage as any
+
+      let capturedLinearCalls: Array<{
+        coords: [number, number, number, number]
+        stops: Array<[number, string]>
+      }> = []
+
+      const makeMockCanvas = () => {
+        let fontNow = "normal 16px sans-serif"
+        const mockCtx = {
+          get font() {
+            return fontNow
+          },
+          set font(val: string) {
+            fontNow = val
+          },
+          imageSmoothingEnabled: true,
+          imageSmoothingQuality: "high",
+          fillStyle: "#000000",
+          textAlign: "left",
+          textBaseline: "top",
+          shadowColor: "",
+          shadowBlur: 0,
+          shadowOffsetX: 0,
+          shadowOffsetY: 0,
+          save: jest.fn(),
+          restore: jest.fn(),
+          beginPath: jest.fn(),
+          roundRect: jest.fn(),
+          fill: jest.fn(),
+          drawImage: jest.fn(),
+          fillRect: jest.fn(),
+          fillText: jest.fn(),
+          measureText: (text: string) => ({ width: text.length * 10 }),
+          createLinearGradient: (x0: number, y0: number, x1: number, y1: number) => {
+            const stops: Array<[number, string]> = []
+            capturedLinearCalls.push({ coords: [x0, y0, x1, y1], stops })
+            return {
+              addColorStop: (offset: number, color: string) => {
+                stops.push([offset, color])
+              }
+            }
+          }
+        }
+        return {
+          width: 0,
+          height: 0,
+          getContext: jest.fn(() => mockCtx)
+        } as unknown as HTMLCanvasElement
+      }
+
+      try {
+        for (const format of verticalFormats) {
+          capturedLinearCalls = []
+          const mockCanvas = makeMockCanvas()
+          await renderAdCompositionToCanvas(
+            {
+              ...baseInput,
+              format,
+              styling: {
+                ...baseInput.styling,
+                textPlacement: "bottom",
+                overlayOpacity: 0.8
+              }
+            },
+            mockCanvas
+          )
+
+          // Uses a single gradient call rather than stacking extra scrim rectangles
+          expect(capturedLinearCalls).toHaveLength(1)
+          const { stops } = capturedLinearCalls[0]
+          // Bottom stop & top stops carry non-zero opacity while middle product region has 0 opacity stops
+          expect(stops[0][0]).toBe(0)
+          expect(stops[0][1]).toBe("rgba(0, 0, 0, 0.8)")
+          const zeroStops = stops.filter(([, color]) => color.endsWith(", 0)"))
+          expect(zeroStops.length).toBeGreaterThanOrEqual(2)
+          const topStop = stops[stops.length - 1]
+          expect(topStop[0]).toBe(1)
+          expect(topStop[1]).not.toBe("rgba(0, 0, 0, 0)")
+
+          // Stops are strictly ordered within [0, 1]
+          for (let i = 1; i < stops.length; i++) {
+            expect(stops[i][0]).toBeGreaterThanOrEqual(stops[i - 1][0])
+          }
+        }
+
+        // overlayOpacity: 0 skips scrim rendering completely
+        capturedLinearCalls = []
+        await renderAdCompositionToCanvas(
+          {
+            ...baseInput,
+            format: "square",
+            styling: {
+              ...baseInput.styling,
+              overlayOpacity: 0
+            }
+          },
+          makeMockCanvas()
+        )
+        expect(capturedLinearCalls).toHaveLength(0)
+      } finally {
+        global.Image = originalImage
+      }
+    })
+  })
 })

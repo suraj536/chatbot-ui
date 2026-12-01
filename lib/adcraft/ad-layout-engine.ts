@@ -212,6 +212,82 @@ function resolveFontSize(baseSize: number, fontScale?: number): number {
   return Math.max(12, Math.round(baseSize * fontScale))
 }
 
+interface TextRegionHeightSpec {
+  baseHeight: number
+  fontSize: number
+  lineHeight: number
+  maxLines: number
+}
+
+/**
+ * Allocates text-region bounding box heights that accommodate the scaled font's
+ * line metrics while staying strictly within the available vertical budget.
+ */
+function allocateTextRegionHeights(
+  specs: TextRegionHeightSpec[],
+  maxTotalHeight: number
+): number[] {
+  if (specs.length === 0) return []
+
+  const budget = Math.max(0, Math.floor(maxTotalHeight))
+  const desired = specs.map(spec => {
+    const lineHeightPx = Math.round(spec.fontSize * spec.lineHeight)
+    return Math.max(spec.baseHeight, spec.maxLines * lineHeightPx)
+  })
+
+  const sumDesired = desired.reduce((acc, h) => acc + h, 0)
+  if (sumDesired <= budget) {
+    return desired
+  }
+
+  const bases = specs.map(spec => spec.baseHeight)
+  const sumBase = bases.reduce((acc, h) => acc + h, 0)
+
+  if (budget <= sumBase) {
+    if (sumBase === 0) return specs.map(() => 0)
+    const ratio = budget / sumBase
+    const scaled = bases.map(base => Math.max(24, Math.floor(base * ratio)))
+    let used = scaled.reduce((acc, h) => acc + h, 0)
+    while (used > budget) {
+      let reduced = false
+      for (let i = 0; i < scaled.length && used > budget; i++) {
+        if (scaled[i] > 1) {
+          scaled[i] -= 1
+          used -= 1
+          reduced = true
+        }
+      }
+      if (!reduced) break
+    }
+    return scaled
+  }
+
+  const availableExtra = budget - sumBase
+  const desiredExtras = desired.map((d, idx) => Math.max(0, d - bases[idx]))
+  const totalDesiredExtra = desiredExtras.reduce((acc, e) => acc + e, 0)
+
+  if (totalDesiredExtra === 0) {
+    return bases
+  }
+
+  const allocated = bases.map((base, idx) =>
+    base + Math.floor((availableExtra * desiredExtras[idx]) / totalDesiredExtra)
+  )
+
+  let remaining =
+    availableExtra -
+    allocated.reduce((acc, h, idx) => acc + (h - bases[idx]), 0)
+  for (let i = 0; i < allocated.length && remaining > 0; i++) {
+    if (allocated[i] < desired[i]) {
+      const add = Math.min(remaining, desired[i] - allocated[i])
+      allocated[i] += add
+      remaining -= add
+    }
+  }
+
+  return allocated
+}
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "").trim()
   const full =
@@ -447,33 +523,81 @@ export function calculateAdLayout(
       )
 
       // Copy Column Text Stack
-      let currentY = logoRect ? logoBottomY : safeMargins.top + 10
+      const currentStartY = logoRect ? logoBottomY : safeMargins.top + 10
+      const headlineFontSize = resolveFontSize(44, fontScale)
+      const primaryFontSize = resolveFontSize(22, fontScale)
+      const descriptionFontSize = resolveFontSize(18, fontScale)
+      const gapHeadlineToPrimary = scaleGap(12, spacingMult)
+      const gapAfterPrimary = scaleGap(12, spacingMult)
+      const gapAfterDescription = includeDescription ? scaleGap(14, spacingMult) : 0
+      const badgeVerticalReserve = resolvedBadgeText
+        ? 38 + scaleGap(16, spacingMult)
+        : 0
+      const ctaMaxY = canvasHeight - safeMargins.bottom - 50
+      const maxTextStackHeight = Math.max(
+        140,
+        ctaMaxY -
+          currentStartY -
+          gapHeadlineToPrimary -
+          gapAfterPrimary -
+          gapAfterDescription -
+          badgeVerticalReserve
+      )
+
+      const landscapeTextSpecs: TextRegionHeightSpec[] = [
+        {
+          baseHeight: 105,
+          fontSize: headlineFontSize,
+          lineHeight: 1.2,
+          maxLines: 2
+        },
+        {
+          baseHeight: 75,
+          fontSize: primaryFontSize,
+          lineHeight: 1.35,
+          maxLines: 3
+        }
+      ]
+      if (includeDescription) {
+        landscapeTextSpecs.push({
+          baseHeight: 52,
+          fontSize: descriptionFontSize,
+          lineHeight: 1.3,
+          maxLines: 2
+        })
+      }
+      const landscapeHeights = allocateTextRegionHeights(
+        landscapeTextSpecs,
+        maxTextStackHeight
+      )
+
+      let currentY = currentStartY
 
       const headlineLayout: TextRegionLayout = {
         x: textColX,
         y: currentY,
         width: leftColWidth,
-        height: 105,
-        fontSize: resolveFontSize(44, fontScale),
+        height: landscapeHeights[0],
+        fontSize: headlineFontSize,
         lineHeight: 1.2,
         maxLines: 2,
         align: landscapeAlign,
         color: textColorHex
       }
-      currentY += headlineLayout.height + scaleGap(12, spacingMult)
+      currentY += headlineLayout.height + gapHeadlineToPrimary
 
       const primaryTextLayout: TextRegionLayout = {
         x: textColX,
         y: currentY,
         width: leftColWidth,
-        height: 75,
-        fontSize: resolveFontSize(22, fontScale),
+        height: landscapeHeights[1],
+        fontSize: primaryFontSize,
         lineHeight: 1.35,
         maxLines: 3,
         align: landscapeAlign,
         color: secondaryTextColorHex
       }
-      currentY += primaryTextLayout.height + scaleGap(12, spacingMult)
+      currentY += primaryTextLayout.height + gapAfterPrimary
 
       // Optional Description
       let descriptionLayout: TextRegionLayout | undefined
@@ -482,14 +606,14 @@ export function calculateAdLayout(
           x: textColX,
           y: currentY,
           width: leftColWidth,
-          height: 52,
-          fontSize: resolveFontSize(18, fontScale),
+          height: landscapeHeights[2],
+          fontSize: descriptionFontSize,
           lineHeight: 1.3,
           maxLines: 2,
           align: landscapeAlign,
           color: secondaryTextColorHex
         }
-        currentY += descriptionLayout.height + scaleGap(14, spacingMult)
+        currentY += descriptionLayout.height + gapAfterDescription
       }
 
       // Optional Badge
@@ -515,7 +639,7 @@ export function calculateAdLayout(
       const ctaButtonRect = {
         x: alignRectX(textColX, leftColWidth, ctaWidth, landscapeAlign),
         y: Math.min(
-          canvasHeight - safeMargins.bottom - 50,
+          ctaMaxY,
           Math.max(currentY, canvasHeight - safeMargins.bottom - 54)
         ),
         width: ctaWidth,
@@ -570,17 +694,9 @@ export function calculateAdLayout(
         currentTopY = logoRect.y + logoRect.height + scaleGap(20, spacingMult)
       }
 
-      const headlineLayout: TextRegionLayout = {
-        x: safeMargins.left,
-        y: currentTopY,
-        width: contentWidth,
-        height: 140,
-        fontSize: resolveFontSize(54, fontScale),
-        lineHeight: 1.25,
-        maxLines: 3,
-        align: storyAlign,
-        color: textColorHex
-      }
+      const storyHeadlineFontSize = resolveFontSize(54, fontScale)
+      const storyPrimaryFontSize = resolveFontSize(26, fontScale)
+      const storyDescriptionFontSize = resolveFontSize(20, fontScale)
 
       const ctaHeight = 64
       const ctaY = canvasHeight - safeMargins.bottom - ctaHeight
@@ -615,6 +731,60 @@ export function calculateAdLayout(
         bottomAnchorY = badgeRect.y - scaleGap(18, spacingMult)
       }
 
+      const storyMinProductReserve = hasProductImage
+        ? Math.round(contentHeight * 0.25)
+        : 0
+      const storyFixedGaps = isStoryTopStack
+        ? scaleGap(14, spacingMult) +
+          (includeDescription ? scaleGap(14, spacingMult) : 0) +
+          scaleGap(20, spacingMult) +
+          scaleGap(10, spacingMult)
+        : scaleGap(25, spacingMult) +
+          scaleGap(25, spacingMult) +
+          (includeDescription ? scaleGap(16, spacingMult) : 0)
+      const storyTextBudget = Math.max(
+        220,
+        bottomAnchorY - currentTopY - storyFixedGaps - storyMinProductReserve
+      )
+      const storyTextSpecs: TextRegionHeightSpec[] = [
+        {
+          baseHeight: 140,
+          fontSize: storyHeadlineFontSize,
+          lineHeight: 1.25,
+          maxLines: 3
+        },
+        {
+          baseHeight: 85,
+          fontSize: storyPrimaryFontSize,
+          lineHeight: 1.35,
+          maxLines: 3
+        }
+      ]
+      if (includeDescription) {
+        storyTextSpecs.push({
+          baseHeight: 65,
+          fontSize: storyDescriptionFontSize,
+          lineHeight: 1.3,
+          maxLines: 2
+        })
+      }
+      const storyHeights = allocateTextRegionHeights(
+        storyTextSpecs,
+        storyTextBudget
+      )
+
+      const headlineLayout: TextRegionLayout = {
+        x: safeMargins.left,
+        y: currentTopY,
+        width: contentWidth,
+        height: storyHeights[0],
+        fontSize: storyHeadlineFontSize,
+        lineHeight: 1.25,
+        maxLines: 3,
+        align: storyAlign,
+        color: textColorHex
+      }
+
       let descriptionLayout: TextRegionLayout | undefined
       let primaryTextLayout: TextRegionLayout
       let availableProductTop: number
@@ -626,8 +796,8 @@ export function calculateAdLayout(
           x: safeMargins.left,
           y: topStackY,
           width: contentWidth,
-          height: 85,
-          fontSize: resolveFontSize(26, fontScale),
+          height: storyHeights[1],
+          fontSize: storyPrimaryFontSize,
           lineHeight: 1.35,
           maxLines: 3,
           align: storyAlign,
@@ -639,8 +809,8 @@ export function calculateAdLayout(
             x: safeMargins.left,
             y: topStackY,
             width: contentWidth,
-            height: 65,
-            fontSize: resolveFontSize(20, fontScale),
+            height: storyHeights[2],
+            fontSize: storyDescriptionFontSize,
             lineHeight: 1.3,
             maxLines: 2,
             align: storyAlign,
@@ -652,13 +822,13 @@ export function calculateAdLayout(
         availableProductBottom = bottomAnchorY - scaleGap(10, spacingMult)
       } else {
         if (includeDescription) {
-          const descHeight = 65
+          const descHeight = storyHeights[2]
           descriptionLayout = {
             x: safeMargins.left,
             y: bottomAnchorY - descHeight,
             width: contentWidth,
             height: descHeight,
-            fontSize: resolveFontSize(20, fontScale),
+            fontSize: storyDescriptionFontSize,
             lineHeight: 1.3,
             maxLines: 2,
             align: storyAlign,
@@ -667,13 +837,13 @@ export function calculateAdLayout(
           bottomAnchorY = descriptionLayout.y - scaleGap(16, spacingMult)
         }
 
-        const primaryTextHeight = 85
+        const primaryTextHeight = storyHeights[1]
         primaryTextLayout = {
           x: safeMargins.left,
           y: bottomAnchorY - primaryTextHeight,
           width: contentWidth,
           height: primaryTextHeight,
-          fontSize: resolveFontSize(26, fontScale),
+          fontSize: storyPrimaryFontSize,
           lineHeight: 1.35,
           maxLines: 3,
           align: storyAlign,
@@ -701,19 +871,41 @@ export function calculateAdLayout(
         hasProductImage
       )
 
+      const storyTopTextBottom = descriptionLayout
+        ? descriptionLayout.y + descriptionLayout.height
+        : primaryTextLayout.y + primaryTextLayout.height
+      const storyScrimConfig: AdLayoutBoundingBoxes["scrim"] = isStoryTopStack
+        ? {
+            x: 0,
+            y: 0,
+            width: canvasWidth,
+            height: Math.min(
+              canvasHeight,
+              Math.max(Math.round(canvasHeight * 0.55), storyTopTextBottom + 80)
+            ),
+            direction: "top-to-bottom",
+            ...(customScrimColor ? { color: customScrimColor } : {}),
+            ...(customOverlayOpacity !== undefined
+              ? { opacity: customOverlayOpacity }
+              : {})
+          }
+        : {
+            x: 0,
+            y: 0,
+            width: canvasWidth,
+            height: canvasHeight,
+            direction: "bottom-to-top",
+            ...(customScrimColor ? { color: customScrimColor } : {}),
+            ...(customOverlayOpacity !== undefined
+              ? { opacity: customOverlayOpacity }
+              : {})
+          }
+
       elements = {
         canvas: { width: canvasWidth, height: canvasHeight },
         safeMargins,
         background: bgLayout,
-        scrim: {
-          x: 0,
-          y: isStoryTopStack ? 0 : Math.round(canvasHeight * 0.45),
-          width: canvasWidth,
-          height: Math.round(canvasHeight * 0.55),
-          direction: isStoryTopStack ? "top-to-bottom" : "bottom-to-top",
-          ...(customScrimColor ? { color: customScrimColor } : {}),
-          ...(customOverlayOpacity !== undefined ? { opacity: customOverlayOpacity } : {})
-        },
+        scrim: storyScrimConfig,
         product: productRect,
         logo: logoRect,
         headline: headlineLayout,
@@ -750,17 +942,11 @@ export function calculateAdLayout(
         input.format === "portrait" ? 52 : 48,
         fontScale
       )
-      const headlineLayout: TextRegionLayout = {
-        x: safeMargins.left,
-        y: currentTopY,
-        width: contentWidth,
-        height: input.format === "portrait" ? 130 : 120,
-        fontSize: headlineFontSize,
-        lineHeight: 1.25,
-        maxLines: 2,
-        align: stackAlign,
-        color: textColorHex
-      }
+      const primaryFontSize = resolveFontSize(24, fontScale)
+      const descriptionFontSize = resolveFontSize(
+        input.format === "portrait" ? 18 : 17,
+        fontScale
+      )
 
       // Bottom Area: CTA & Badge
       const ctaHeight = 58
@@ -808,6 +994,61 @@ export function calculateAdLayout(
         borderRadius: 29
       }
 
+      const stackedMinProductReserve = hasProductImage
+        ? Math.round(contentHeight * 0.25)
+        : 0
+      const stackedFixedGaps = isTopCopy
+        ? scaleGap(10, spacingMult) +
+          (includeDescription ? scaleGap(10, spacingMult) : 0) +
+          scaleGap(16, spacingMult) +
+          scaleGap(16, spacingMult)
+        : scaleGap(20, spacingMult) +
+          scaleGap(20, spacingMult) +
+          scaleGap(16, spacingMult) +
+          (includeDescription ? scaleGap(12, spacingMult) : 0)
+      const stackedTextBudget = Math.max(
+        200,
+        ctaY - currentTopY - stackedFixedGaps - stackedMinProductReserve
+      )
+      const stackedTextSpecs: TextRegionHeightSpec[] = [
+        {
+          baseHeight: input.format === "portrait" ? 130 : 120,
+          fontSize: headlineFontSize,
+          lineHeight: 1.25,
+          maxLines: 2
+        },
+        {
+          baseHeight: input.format === "portrait" ? 76 : 72,
+          fontSize: primaryFontSize,
+          lineHeight: 1.35,
+          maxLines: 2
+        }
+      ]
+      if (includeDescription) {
+        stackedTextSpecs.push({
+          baseHeight: input.format === "portrait" ? 52 : 46,
+          fontSize: descriptionFontSize,
+          lineHeight: 1.3,
+          maxLines: 2
+        })
+      }
+      const stackedHeights = allocateTextRegionHeights(
+        stackedTextSpecs,
+        stackedTextBudget
+      )
+
+      const headlineLayout: TextRegionLayout = {
+        x: safeMargins.left,
+        y: currentTopY,
+        width: contentWidth,
+        height: stackedHeights[0],
+        fontSize: headlineFontSize,
+        lineHeight: 1.25,
+        maxLines: 2,
+        align: stackAlign,
+        color: textColorHex
+      }
+
       let descriptionLayout: TextRegionLayout | undefined
       let primaryTextLayout: TextRegionLayout
       let availableProductTop: number
@@ -815,13 +1056,12 @@ export function calculateAdLayout(
 
       if (isTopCopy) {
         let topY = headlineLayout.y + headlineLayout.height + scaleGap(10, spacingMult)
-        const primaryTextHeight = input.format === "portrait" ? 76 : 72
         primaryTextLayout = {
           x: safeMargins.left,
           y: topY,
           width: contentWidth,
-          height: primaryTextHeight,
-          fontSize: resolveFontSize(24, fontScale),
+          height: stackedHeights[1],
+          fontSize: primaryFontSize,
           lineHeight: 1.35,
           maxLines: 2,
           align: stackAlign,
@@ -829,16 +1069,12 @@ export function calculateAdLayout(
         }
         topY = primaryTextLayout.y + primaryTextLayout.height + scaleGap(10, spacingMult)
         if (includeDescription) {
-          const descHeight = input.format === "portrait" ? 52 : 46
           descriptionLayout = {
             x: safeMargins.left,
             y: topY,
             width: contentWidth,
-            height: descHeight,
-            fontSize: resolveFontSize(
-              input.format === "portrait" ? 18 : 17,
-              fontScale
-            ),
+            height: stackedHeights[2],
+            fontSize: descriptionFontSize,
             lineHeight: 1.3,
             maxLines: 2,
             align: stackAlign,
@@ -851,16 +1087,13 @@ export function calculateAdLayout(
       } else {
         let bottomStackTopY = ctaY - scaleGap(16, spacingMult)
         if (includeDescription) {
-          const descHeight = input.format === "portrait" ? 52 : 46
+          const descHeight = stackedHeights[2]
           descriptionLayout = {
             x: safeMargins.left,
             y: bottomStackTopY - descHeight,
             width: contentWidth,
             height: descHeight,
-            fontSize: resolveFontSize(
-              input.format === "portrait" ? 18 : 17,
-              fontScale
-            ),
+            fontSize: descriptionFontSize,
             lineHeight: 1.3,
             maxLines: 2,
             align: stackAlign,
@@ -869,13 +1102,13 @@ export function calculateAdLayout(
           bottomStackTopY = descriptionLayout.y - scaleGap(12, spacingMult)
         }
 
-        const primaryTextHeight = input.format === "portrait" ? 76 : 72
+        const primaryTextHeight = stackedHeights[1]
         primaryTextLayout = {
           x: safeMargins.left,
           y: bottomStackTopY - primaryTextHeight,
           width: contentWidth,
           height: primaryTextHeight,
-          fontSize: resolveFontSize(24, fontScale),
+          fontSize: primaryFontSize,
           lineHeight: 1.35,
           maxLines: 2,
           align: stackAlign,
@@ -904,19 +1137,41 @@ export function calculateAdLayout(
         hasProductImage
       )
 
+      const stackedTopTextBottom = descriptionLayout
+        ? descriptionLayout.y + descriptionLayout.height
+        : primaryTextLayout.y + primaryTextLayout.height
+      const stackedScrimConfig: AdLayoutBoundingBoxes["scrim"] = isTopCopy
+        ? {
+            x: 0,
+            y: 0,
+            width: canvasWidth,
+            height: Math.min(
+              canvasHeight,
+              Math.max(Math.round(canvasHeight * 0.5), stackedTopTextBottom + 80)
+            ),
+            direction: "top-to-bottom",
+            ...(customScrimColor ? { color: customScrimColor } : {}),
+            ...(customOverlayOpacity !== undefined
+              ? { opacity: customOverlayOpacity }
+              : {})
+          }
+        : {
+            x: 0,
+            y: 0,
+            width: canvasWidth,
+            height: canvasHeight,
+            direction: "bottom-to-top",
+            ...(customScrimColor ? { color: customScrimColor } : {}),
+            ...(customOverlayOpacity !== undefined
+              ? { opacity: customOverlayOpacity }
+              : {})
+          }
+
       elements = {
         canvas: { width: canvasWidth, height: canvasHeight },
         safeMargins,
         background: bgLayout,
-        scrim: {
-          x: 0,
-          y: isTopCopy ? 0 : Math.round(canvasHeight * 0.5),
-          width: canvasWidth,
-          height: Math.round(canvasHeight * 0.5),
-          direction: isTopCopy ? "top-to-bottom" : "bottom-to-top",
-          ...(customScrimColor ? { color: customScrimColor } : {}),
-          ...(customOverlayOpacity !== undefined ? { opacity: customOverlayOpacity } : {})
-        },
+        scrim: stackedScrimConfig,
         product: productRect,
         logo: logoRect,
         headline: headlineLayout,
