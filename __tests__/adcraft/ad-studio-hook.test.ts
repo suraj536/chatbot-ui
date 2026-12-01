@@ -1098,6 +1098,56 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(result.current.copyGenerationErrorDetails?.requestId).toBeUndefined()
     })
 
+    it("propagates and sanitizes Cloudflare error diagnostics in useAdStudio without exposing URLs or raw HTML", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio({
+          config: {
+            ...initialStudioConfig,
+            productName: "Aura Noise-Cancelling Headphones",
+            productDescription: "Studio-grade wireless headphones with adaptive ANC."
+          }
+        })
+      )
+
+      global.fetch = jest.fn().mockResolvedValueOnce({
+        ok: false,
+        status: 503,
+        headers: new Headers({ "X-Request-Id": "req-cf-diag-3040" }),
+        json: async () => ({
+          code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+          message:
+            "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+          diagnostics: {
+            upstreamStatus: 429,
+            providerErrorCode: 3040,
+            providerReason: "<b>Capacity exceeded</b> at https://api.cloudflare.com",
+            retryCount: 0,
+            retryAfterSeconds: 45,
+            modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          }
+        })
+      }) as any
+
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123")
+      })
+
+      expect(result.current.copyGenerationErrorDetails).toEqual({
+        message:
+          "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+        code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+        requestId: "req-cf-diag-3040",
+        status: 503,
+        provider: "cloudflare",
+        upstreamStatus: 429,
+        providerErrorCode: 3040,
+        providerReason: "Capacity exceeded at [REDACTED_URL]",
+        retryCount: 0,
+        retryAfterSeconds: 45,
+        modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+      })
+    })
+
     it("defaults Studio copy provider to Cloudflare Workers AI and supports explicit provider switching without losing Step 1 state", () => {
       const { result } = renderHook(() =>
         useAdStudio({
@@ -1121,7 +1171,7 @@ describe("useAdStudio Hook & Validation Utilities", () => {
         result.current.handleCopyProviderChange("gemini")
       })
       expect(result.current.copyProvider).toBe("gemini")
-      expect(result.current.copyModel).toBe("gemini-3.8-flash")
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
       expect(result.current.config.productName).toBe("Aura Noise-Cancelling Headphones")
       expect(result.current.productImage.name).toBe("aura.png")
 
@@ -1188,7 +1238,7 @@ describe("useAdStudio Hook & Validation Utilities", () => {
               format: { name: "square", label: "Square", width: 1080, height: 1080, aspectRatio: "1:1" },
               metadata: {
                 provider: "gemini",
-                model: "gemini-3.8-flash",
+                model: "gemini-2.5-flash",
                 source: "ai",
                 generatedAt: "2026-11-27T12:00:00Z",
                 productName: "Aura"
@@ -1225,9 +1275,17 @@ describe("useAdStudio Hook & Validation Utilities", () => {
 
       expect(backupOk).toBe(true)
       expect(result.current.copyProvider).toBe("gemini")
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
+      const backupPayload = JSON.parse(
+        (global.fetch as jest.Mock).mock.calls[0][1].body
+      )
+      expect(backupPayload).toMatchObject({
+        provider: "gemini",
+        model: "gemini-2.5-flash"
+      })
       expect(result.current.generatedCopyMeta).toEqual({
         provider: "gemini",
-        model: "gemini-3.8-flash",
+        model: "gemini-2.5-flash",
         source: "ai"
       })
 
@@ -1245,6 +1303,75 @@ describe("useAdStudio Hook & Validation Utilities", () => {
         provider: "template",
         model: "adcraft-deterministic-template-v1",
         source: "template"
+      })
+    })
+
+    it("uses gemini-2.5-flash by default on Gemini Backup switch, respects SSR defaultGeminiModel, preserves explicit alternatives, and keeps Cloudflare primary", async () => {
+      const { result } = renderHook(() =>
+        useAdStudio(
+          {
+            config: {
+              ...initialStudioConfig,
+              productName: "Aura Noise-Cancelling Headphones",
+              productDescription: "Studio-grade wireless headphones with adaptive ANC."
+            }
+          },
+          {
+            defaultCopyProvider: "cloudflare",
+            defaultCopyModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+            defaultGeminiModel: "gemini-2.5-flash"
+          }
+        )
+      )
+
+      expect(result.current.copyProvider).toBe("cloudflare")
+      expect(result.current.copyModel).toBe("@cf/meta/llama-3.3-70b-instruct-fp8-fast")
+
+      global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          data: {
+            copy: mockCopy,
+            platform: "instagram",
+            format: { name: "square", label: "Square", width: 1080, height: 1080, aspectRatio: "1:1" },
+            metadata: {
+              provider: "gemini",
+              model: "gemini-2.5-flash",
+              source: "ai",
+              generatedAt: "2026-12-01T10:00:00Z",
+              productName: "Aura"
+            }
+          }
+        })
+      }) as any
+
+      // Switching from Cloudflare to Gemini Backup sends gemini-2.5-flash
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123", { provider: "gemini" })
+      })
+      const firstBody = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)
+      expect(firstBody).toMatchObject({
+        provider: "gemini",
+        model: "gemini-2.5-flash"
+      })
+      expect(result.current.copyModel).toBe("gemini-2.5-flash")
+
+      // Switching explicitly to another supported Gemini model preserves that selection
+      act(() => {
+        result.current.handleCopyModelChange("gemini-3.8-flash")
+      })
+      expect(result.current.copyProvider).toBe("gemini")
+      expect(result.current.copyModel).toBe("gemini-3.8-flash")
+
+      await act(async () => {
+        await result.current.handleGenerateCopy("ws-123")
+      })
+      const secondBody = JSON.parse((global.fetch as jest.Mock).mock.calls[1][1].body)
+      expect(secondBody).toMatchObject({
+        provider: "gemini",
+        model: "gemini-3.8-flash"
       })
     })
 
@@ -2147,27 +2274,26 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(getByText("Gemini API quota exceeded")).toBeTruthy()
     })
 
-    it("renders accessible Gemini copy model selector and notifies parent on model change in both Ready and Review states", () => {
+    it("renders accessible Gemini copy model selector defaulting to gemini-2.5-flash and preserves explicit selection in both Ready and Review states", () => {
       const onCopyModelChange = jest.fn()
       const { getByLabelText, rerender } = render(
         React.createElement(AdStudioCopyStep, {
           ...defaultProps,
           copyProvider: "gemini",
-          copyModel: "gemini-3.8-flash",
           onCopyModelChange
         })
       )
 
       const readySelect = getByLabelText("Gemini Copy Model") as HTMLSelectElement
-      expect(readySelect.value).toBe("gemini-3.8-flash")
-      fireEvent.change(readySelect, { target: { value: "gemini-2.5-flash" } })
-      expect(onCopyModelChange).toHaveBeenCalledWith("gemini-2.5-flash")
+      expect(readySelect.value).toBe("gemini-2.5-flash")
+      fireEvent.change(readySelect, { target: { value: "gemini-3.8-flash" } })
+      expect(onCopyModelChange).toHaveBeenCalledWith("gemini-3.8-flash")
 
       rerender(
         React.createElement(AdStudioCopyStep, {
           ...defaultProps,
           copyProvider: "gemini",
-          copyModel: "gemini-2.5-flash",
+          copyModel: "gemini-3.8-flash",
           onCopyModelChange,
           generatedCopy: mockCopy,
           editableCopy: {
@@ -2181,7 +2307,7 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       )
 
       const reviewSelect = getByLabelText("Gemini Copy Model") as HTMLSelectElement
-      expect(reviewSelect.value).toBe("gemini-2.5-flash")
+      expect(reviewSelect.value).toBe("gemini-3.8-flash")
       fireEvent.change(reviewSelect, { target: { value: "gemini-3.5-flash-lite" } })
       expect(onCopyModelChange).toHaveBeenCalledWith("gemini-3.5-flash-lite")
     })
@@ -2328,6 +2454,39 @@ describe("useAdStudio Hook & Validation Utilities", () => {
       expect(getByText("Deterministic Template Mode (Non-AI)")).toBeTruthy()
       expect(queryByText("Generated with Cloudflare AI")).toBeNull()
       expect(queryByText("Generated with Gemini")).toBeNull()
+    })
+
+    it("surfaces safe Cloudflare upstream diagnostics in CopyStep failure banner while preserving backup recovery actions", () => {
+      const { getByText } = render(
+        React.createElement(AdStudioCopyStep, {
+          ...defaultProps,
+          copyProvider: "cloudflare",
+          copyGenerationError:
+            "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+          copyGenerationErrorDetails: {
+            message:
+              "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+            code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+            requestId: "req-cf-diag-ui",
+            status: 503,
+            provider: "cloudflare",
+            upstreamStatus: 429,
+            providerErrorCode: 3040,
+            providerReason: "Capacity exceeded for model"
+          }
+        })
+      )
+
+      expect(getByText("Copy Generation Error")).toBeTruthy()
+      expect(
+        getByText(
+          "Provider: Cloudflare Workers AI. Error: UPSTREAM_CAPACITY_UNAVAILABLE. Upstream HTTP: 429. Provider Code: 3040. Request ID: req-cf-diag-ui"
+        )
+      ).toBeTruthy()
+      expect(getByText("Details: Capacity exceeded for model")).toBeTruthy()
+      expect(getByText("Retry Cloudflare AI")).toBeTruthy()
+      expect(getByText("Use Backup: Google Gemini")).toBeTruthy()
+      expect(getByText("Use Template Draft (Non-AI)")).toBeTruthy()
     })
   })
 })

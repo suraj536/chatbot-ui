@@ -1,14 +1,31 @@
 import {
   AD_FORMATS,
   AdCompositionInput,
+  AdCompositionStyling,
   AdComputedLayout,
   AdFormatName,
   AdLayoutBoundingBoxes,
   AdLayoutError,
   AdSafeMargins,
+  ProductHorizontalAlign,
   Rect,
   TextRegionLayout
 } from "@/types/adcraft"
+
+export const PRODUCT_BASE_FIT_RATIO = 0.8
+export const DEFAULT_PRODUCT_SHADOW = {
+  enabled: true,
+  intensity: 0.35,
+  blur: 28,
+  offsetX: 0,
+  offsetY: 14
+} as const
+
+export interface ProductPlacementOptions {
+  align?: ProductHorizontalAlign
+  offsetX?: number
+  offsetY?: number
+}
 
 export interface AssetDimensions {
   background?: { width: number; height: number }
@@ -108,42 +125,76 @@ export function fitWithinBox(
 
 /**
  * Calculates deterministic product placement within available bounds.
- * Supports "center", "right", "bottom", and "floating".
+ * Supports "center", "right", "bottom", and "floating", plus optional
+ * horizontal alignment and fine-grained percentage offsets clamped inside availableBox.
  */
 export function calculateProductPlacement(
   placement: "center" | "right" | "bottom" | "floating" | undefined,
   fittedProduct: { width: number; height: number },
   availableBox: { x: number; y: number; width: number; height: number },
-  format: AdFormatName
+  format: AdFormatName,
+  options?: ProductPlacementOptions
 ): { x: number; y: number } {
-  // Horizontal placement
-  let x: number
-  if (placement === "right" && format !== "landscape") {
-    x = availableBox.x + availableBox.width - fittedProduct.width
+  const horizontalSlack = Math.max(0, availableBox.width - fittedProduct.width)
+  const verticalSlack = Math.max(0, availableBox.height - fittedProduct.height)
+
+  const resolvedAlign: ProductHorizontalAlign =
+    options?.align ??
+    (placement === "right" && format !== "landscape" ? "right" : "center")
+
+  // Base horizontal placement
+  let baseX: number
+  if (resolvedAlign === "left") {
+    baseX = availableBox.x
+  } else if (resolvedAlign === "right") {
+    baseX = availableBox.x + horizontalSlack
   } else {
-    x = availableBox.x + Math.round((availableBox.width - fittedProduct.width) / 2)
+    baseX = availableBox.x + Math.round(horizontalSlack / 2)
   }
 
-  // Vertical placement
-  const verticalSlack = Math.max(0, availableBox.height - fittedProduct.height)
-  let y: number
-
+  // Base vertical placement
+  let baseY: number
   switch (placement) {
     case "bottom":
-      y = availableBox.y + verticalSlack
+      baseY = availableBox.y + verticalSlack
       break
     case "floating":
       // Lifted towards upper 25% of available vertical slack for an elevated floating feel
-      y = availableBox.y + Math.round(verticalSlack * 0.25)
+      baseY = availableBox.y + Math.round(verticalSlack * 0.25)
       break
     case "right":
     case "center":
     default:
-      y = availableBox.y + Math.round(verticalSlack / 2)
+      baseY = availableBox.y + Math.round(verticalSlack / 2)
       break
   }
 
-  return { x, y }
+  const minX = availableBox.x
+  const maxX = availableBox.x + horizontalSlack
+  const minY = availableBox.y
+  const maxY = availableBox.y + verticalSlack
+
+  const offsetX = Math.max(-100, Math.min(100, options?.offsetX ?? 0))
+  const offsetY = Math.max(-100, Math.min(100, options?.offsetY ?? 0))
+
+  let x = baseX
+  if (offsetX < 0) {
+    x = baseX + (offsetX / 100) * (baseX - minX)
+  } else if (offsetX > 0) {
+    x = baseX + (offsetX / 100) * (maxX - baseX)
+  }
+
+  let y = baseY
+  if (offsetY < 0) {
+    y = baseY + (offsetY / 100) * (baseY - minY)
+  } else if (offsetY > 0) {
+    y = baseY + (offsetY / 100) * (maxY - baseY)
+  }
+
+  return {
+    x: Math.max(minX, Math.min(maxX, Math.round(x))),
+    y: Math.max(minY, Math.min(maxY, Math.round(y)))
+  }
 }
 
 function getSpacingMultiplier(spacing?: "compact" | "normal" | "relaxed"): number {
@@ -178,14 +229,14 @@ function hexToRgba(hex: string, alpha: number): string {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`
 }
 
-function fitAndPlaceProduct(
-  placement: "center" | "right" | "bottom" | "floating" | undefined,
+function buildProductElementLayout(
+  styling: AdCompositionStyling | undefined,
   rawProductW: number,
   rawProductH: number,
   availableBox: { x: number; y: number; width: number; height: number },
   format: AdFormatName,
-  productScale?: number
-): Rect & { aspectRatio: number } {
+  visible: boolean
+): AdLayoutBoundingBoxes["product"] {
   const productAspect = rawProductW / rawProductH
   const baseFitted = fitWithinBox(
     rawProductW,
@@ -193,21 +244,29 @@ function fitAndPlaceProduct(
     availableBox.width,
     availableBox.height
   )
-  const fittedProduct =
-    !productScale || productScale === 1
-      ? baseFitted
-      : fitWithinBox(
-          rawProductW,
-          rawProductH,
-          Math.min(availableBox.width, Math.max(48, Math.round(baseFitted.width * productScale))),
-          Math.min(availableBox.height, Math.max(48, Math.round(baseFitted.height * productScale)))
-        )
+  const scaleMultiplier = Math.min(
+    1,
+    Math.max(0.35, PRODUCT_BASE_FIT_RATIO * (styling?.productScale ?? 1))
+  )
+  const minBoundW = Math.min(48, availableBox.width)
+  const minBoundH = Math.min(48, availableBox.height)
+  const fittedProduct = fitWithinBox(
+    rawProductW,
+    rawProductH,
+    Math.min(availableBox.width, Math.max(minBoundW, Math.round(baseFitted.width * scaleMultiplier))),
+    Math.min(availableBox.height, Math.max(minBoundH, Math.round(baseFitted.height * scaleMultiplier)))
+  )
 
   const productPos = calculateProductPlacement(
-    placement,
+    styling?.productPlacement,
     fittedProduct,
     availableBox,
-    format
+    format,
+    {
+      align: styling?.productAlign,
+      offsetX: styling?.productOffsetX,
+      offsetY: styling?.productOffsetY
+    }
   )
 
   return {
@@ -215,7 +274,21 @@ function fitAndPlaceProduct(
     y: productPos.y,
     width: fittedProduct.width,
     height: fittedProduct.height,
-    aspectRatio: productAspect
+    aspectRatio: productAspect,
+    ...(visible ? {} : { visible: false }),
+    opacity: styling?.productOpacity ?? 1,
+    layer: styling?.productLayer ?? "above-scrim",
+    treatment: styling?.productTreatment ?? "none",
+    bounds: { ...availableBox },
+    shadow: {
+      enabled: styling?.productShadowEnabled ?? DEFAULT_PRODUCT_SHADOW.enabled,
+      intensity:
+        styling?.productShadowIntensity ?? DEFAULT_PRODUCT_SHADOW.intensity,
+      blur: styling?.productShadowBlur ?? DEFAULT_PRODUCT_SHADOW.blur,
+      offsetX:
+        styling?.productShadowOffsetX ?? DEFAULT_PRODUCT_SHADOW.offsetX,
+      offsetY: styling?.productShadowOffsetY ?? DEFAULT_PRODUCT_SHADOW.offsetY
+    }
   }
 }
 
@@ -261,7 +334,6 @@ export function calculateAdLayout(
   const styling = input.styling
   const spacingMult = getSpacingMultiplier(styling?.spacing)
   const fontScale = styling?.fontScale
-  const productScale = styling?.productScale
   const includeDescription = Boolean(
     input.description?.trim() && styling?.showDescription !== false
   )
@@ -365,18 +437,14 @@ export function calculateAdLayout(
         width: rightColWidth,
         height: contentHeight - 20
       }
-      const fittedProductRect = fitAndPlaceProduct(
-        styling?.productPlacement,
+      const productRect = buildProductElementLayout(
+        styling,
         rawProductW,
         rawProductH,
         rightColBox,
         "landscape",
-        productScale
+        hasProductImage
       )
-      const productRect: AdLayoutBoundingBoxes["product"] = {
-        ...fittedProductRect,
-        ...(hasProductImage ? {} : { visible: false })
-      }
 
       // Copy Column Text Stack
       let currentY = logoRect ? logoBottomY : safeMargins.top + 10
@@ -615,7 +683,7 @@ export function calculateAdLayout(
         availableProductBottom = primaryTextLayout.y - scaleGap(25, spacingMult)
       }
 
-      const availableProductHeight = Math.max(200, availableProductBottom - availableProductTop)
+      const availableProductHeight = Math.max(80, availableProductBottom - availableProductTop)
       const rawProductW = assetDimensions?.product?.width || 800
       const rawProductH = assetDimensions?.product?.height || 800
       const storyProductBox = {
@@ -624,18 +692,14 @@ export function calculateAdLayout(
         width: contentWidth,
         height: availableProductHeight
       }
-      const fittedProductRect = fitAndPlaceProduct(
-        styling?.productPlacement,
+      const productRect = buildProductElementLayout(
+        styling,
         rawProductW,
         rawProductH,
         storyProductBox,
         "story",
-        productScale
+        hasProductImage
       )
-      const productRect: AdLayoutBoundingBoxes["product"] = {
-        ...fittedProductRect,
-        ...(hasProductImage ? {} : { visible: false })
-      }
 
       elements = {
         canvas: { width: canvasWidth, height: canvasHeight },
@@ -822,7 +886,7 @@ export function calculateAdLayout(
         availableProductBottom = primaryTextLayout.y - scaleGap(20, spacingMult)
       }
 
-      const availableProductHeight = Math.max(200, availableProductBottom - availableProductTop)
+      const availableProductHeight = Math.max(80, availableProductBottom - availableProductTop)
       const rawProductW = assetDimensions?.product?.width || 800
       const rawProductH = assetDimensions?.product?.height || 800
       const middleProductBox = {
@@ -831,18 +895,14 @@ export function calculateAdLayout(
         width: contentWidth,
         height: availableProductHeight
       }
-      const fittedProductRect = fitAndPlaceProduct(
-        styling?.productPlacement,
+      const productRect = buildProductElementLayout(
+        styling,
         rawProductW,
         rawProductH,
         middleProductBox,
         input.format,
-        productScale
+        hasProductImage
       )
-      const productRect: AdLayoutBoundingBoxes["product"] = {
-        ...fittedProductRect,
-        ...(hasProductImage ? {} : { visible: false })
-      }
 
       elements = {
         canvas: { width: canvasWidth, height: canvasHeight },
@@ -870,17 +930,30 @@ export function calculateAdLayout(
   }
 
   // Layer rendering sequence strictly controlled by engine
-  const layerOrder: AdComputedLayout["layerOrder"] = [
-    "background",
-    "scrim",
-    "product",
-    "logo",
-    "headline",
-    "primaryText",
-    "description",
-    "badge",
-    "ctaButton"
-  ]
+  const isProductBelowScrim = styling?.productLayer === "below-scrim"
+  const layerOrder: AdComputedLayout["layerOrder"] = isProductBelowScrim
+    ? [
+        "background",
+        "product",
+        "scrim",
+        "logo",
+        "headline",
+        "primaryText",
+        "description",
+        "badge",
+        "ctaButton"
+      ]
+    : [
+        "background",
+        "scrim",
+        "product",
+        "logo",
+        "headline",
+        "primaryText",
+        "description",
+        "badge",
+        "ctaButton"
+      ]
 
   return {
     format: input.format,

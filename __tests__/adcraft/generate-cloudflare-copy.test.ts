@@ -433,7 +433,12 @@ describe("Checkpoint 4.0 — Cloudflare Primary Copy Provider, Multi-Provider Se
           })
         ).rejects.toMatchObject({
           status: 429,
-          code: "RATE_LIMIT_OR_CREDITS_EXHAUSTED"
+          code: "DAILY_NEURON_QUOTA_EXHAUSTED",
+          diagnostics: {
+            upstreamStatus: 429,
+            providerErrorCode: 4006,
+            retryCount: 0
+          }
         })
         expect(fetch429).toHaveBeenCalledTimes(1)
 
@@ -704,6 +709,323 @@ describe("Checkpoint 4.0 — Cloudflare Primary Copy Provider, Multi-Provider Se
         expect(failingCfFetch).toHaveBeenCalledTimes(1)
         expect(failingCfFetch.mock.calls[0][0]).toContain("api.cloudflare.com")
       } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("distinguishes Cloudflare 3036/4006 quota, 3040 GPU capacity, 3021 rate limit, 402 billing, 403 plan/license, 400 misleading keywords, and HTTP 200 envelopes accurately", async () => {
+      jest.useFakeTimers()
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        // 1. 429 + code 3036 -> DAILY_NEURON_QUOTA_EXHAUSTED (1 attempt, Retry-After captured)
+        const fetch3036 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          headers: new Headers({ "Retry-After": "120" }),
+          text: async () =>
+            JSON.stringify({
+              success: false,
+              errors: [{ code: 3036, message: "Account limited: daily allocation exhausted" }]
+            })
+        })
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            requestId: "req-cf-3036",
+            fetchFn: fetch3036 as any
+          })
+        ).rejects.toMatchObject({
+          status: 429,
+          code: "DAILY_NEURON_QUOTA_EXHAUSTED",
+          diagnostics: {
+            upstreamStatus: 429,
+            providerErrorCode: 3036,
+            retryCount: 0,
+            retryAfterSeconds: 120
+          }
+        })
+        expect(fetch3036).toHaveBeenCalledTimes(1)
+
+        // 2. 429 + code 3040 -> UPSTREAM_CAPACITY_UNAVAILABLE (503 mapped, 1 attempt / no retry on 429)
+        const fetch3040 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          text: async () =>
+            JSON.stringify({
+              success: false,
+              errors: [{ code: 3040, message: "Capacity exceeded for model" }]
+            })
+        })
+        let err3040: any
+        try {
+          await generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            requestId: "req-cf-3040",
+            fetchFn: fetch3040 as any
+          })
+        } catch (err) {
+          err3040 = err
+        }
+        expect(fetch3040).toHaveBeenCalledTimes(1)
+        expect(err3040).toMatchObject({
+          status: 503,
+          code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+          diagnostics: {
+            upstreamStatus: 429,
+            providerErrorCode: 3040,
+            providerReason: "Capacity exceeded for model",
+            retryCount: 0
+          }
+        })
+        expect(err3040.message).toContain("GPU capacity")
+        expect(err3040.message).not.toContain("daily free Neuron quota")
+
+        // 3. 429 + code 3021 & generic 429 without code -> RATE_LIMIT_EXCEEDED
+        const fetch3021 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          text: async () =>
+            JSON.stringify({
+              success: false,
+              errors: [{ code: 3021, message: "Rate limit reached" }]
+            })
+        })
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: fetch3021 as any
+          })
+        ).rejects.toMatchObject({
+          status: 429,
+          code: "RATE_LIMIT_EXCEEDED",
+          diagnostics: { upstreamStatus: 429, providerErrorCode: 3021, retryCount: 0 }
+        })
+
+        const fetchGeneric429 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          statusText: "Too Many Requests",
+          text: async () => JSON.stringify({ success: false, errors: [{ message: "Slow down" }] })
+        })
+        let errGeneric429: any
+        try {
+          await generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: fetchGeneric429 as any
+          })
+        } catch (err) {
+          errGeneric429 = err
+        }
+        expect(errGeneric429).toMatchObject({
+          status: 429,
+          code: "RATE_LIMIT_EXCEEDED"
+        })
+        expect(errGeneric429.message).not.toContain("daily free Neuron quota")
+
+        // 4. 402 billing/payment required -> BILLING_REQUIRED
+        const fetch402 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 402,
+          statusText: "Payment Required",
+          text: async () => JSON.stringify({ errors: [{ message: "Spending limit reached" }] })
+        })
+        let err402: any
+        try {
+          await generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: fetch402 as any
+          })
+        } catch (err) {
+          err402 = err
+        }
+        expect(err402).toMatchObject({
+          status: 402,
+          code: "BILLING_REQUIRED",
+          diagnostics: { upstreamStatus: 402, retryCount: 0 }
+        })
+        expect(err402.message).not.toContain("daily free Neuron quota")
+
+        // 5. 403 + 5035 (paid plan) & 403 + 5016 (license) & generic 403
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: jest.fn().mockResolvedValue({
+              ok: false,
+              status: 403,
+              statusText: "Forbidden",
+              text: async () =>
+                JSON.stringify({ errors: [{ code: 5035, message: "Paid plan required" }] })
+            }) as any
+          })
+        ).rejects.toMatchObject({
+          status: 403,
+          code: "MODEL_PLAN_REQUIRED",
+          diagnostics: { upstreamStatus: 403, providerErrorCode: 5035 }
+        })
+
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: jest.fn().mockResolvedValue({
+              ok: false,
+              status: 403,
+              statusText: "Forbidden",
+              text: async () =>
+                JSON.stringify({ errors: [{ code: 5016, message: "License required" }] })
+            }) as any
+          })
+        ).rejects.toMatchObject({
+          status: 403,
+          code: "MODEL_LICENSE_REQUIRED",
+          diagnostics: { upstreamStatus: 403, providerErrorCode: 5016 }
+        })
+
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: jest.fn().mockResolvedValue({
+              ok: false,
+              status: 403,
+              statusText: "Forbidden",
+              text: async () =>
+                JSON.stringify({ errors: [{ message: "Account does not have model access" }] })
+            }) as any
+          })
+        ).rejects.toMatchObject({
+          status: 403,
+          code: "PERMISSION_DENIED"
+        })
+
+        // 6. 400 containing misleading keywords ("limit exceeded", "insufficient", "quota") stays INVALID_REQUEST
+        const fetch400Misleading = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 400,
+          statusText: "Bad Request",
+          text: async () =>
+            JSON.stringify({
+              errors: [
+                {
+                  code: 5004,
+                  message: `max_tokens limit exceeded at https://api.cloudflare.com/${cfAccountId}?key=${cfToken} for ${validRequest.productDescription}`
+                }
+              ]
+            })
+        })
+        let err400: any
+        try {
+          await generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: fetch400Misleading as any
+          })
+        } catch (err) {
+          err400 = err
+        }
+        expect(fetch400Misleading).toHaveBeenCalledTimes(1)
+        expect(err400).toMatchObject({
+          status: 400,
+          code: "INVALID_REQUEST",
+          diagnostics: {
+            upstreamStatus: 400,
+            providerErrorCode: 5004,
+            retryCount: 0
+          }
+        })
+        expect(err400.diagnostics.providerReason).not.toContain(cfToken)
+        expect(err400.diagnostics.providerReason).not.toContain(cfAccountId)
+        expect(err400.diagnostics.providerReason).not.toContain(validRequest.productDescription)
+        expect(err400.diagnostics.providerReason).not.toContain("https://")
+
+        // 7. 500 with misleading "limit exceeded" retries once (bounded 2 attempts) -> UPSTREAM_SERVICE_UNAVAILABLE
+        const fetch500 = jest.fn().mockResolvedValue({
+          ok: false,
+          status: 500,
+          statusText: "Internal Server Error",
+          text: async () =>
+            JSON.stringify({ errors: [{ message: "Internal worker limit exceeded" }] })
+        })
+        const promise500 = generateCloudflareCopy({
+          request: validRequest,
+          accountId: cfAccountId,
+          apiToken: cfToken,
+          fetchFn: fetch500 as any
+        })
+        const captured500 = promise500.catch(err => err)
+        await jest.advanceTimersByTimeAsync(2000)
+        const err500 = await captured500
+        expect(fetch500).toHaveBeenCalledTimes(2)
+        expect(err500).toMatchObject({
+          status: 502,
+          code: "UPSTREAM_SERVICE_UNAVAILABLE",
+          diagnostics: {
+            upstreamStatus: 500,
+            retryCount: 1
+          }
+        })
+
+        // 8. HTTP 200 error envelope with code 3040 & unknown HTTP 418
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: jest.fn().mockResolvedValue({
+              ok: true,
+              status: 200,
+              text: async () =>
+                JSON.stringify({
+                  success: false,
+                  errors: [{ code: 3040, message: "Out of GPU capacity" }]
+                })
+            }) as any
+          })
+        ).rejects.toMatchObject({
+          status: 503,
+          code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+          diagnostics: {
+            upstreamStatus: 200,
+            providerErrorCode: 3040
+          }
+        })
+
+        await expect(
+          generateCloudflareCopy({
+            request: validRequest,
+            accountId: cfAccountId,
+            apiToken: cfToken,
+            fetchFn: jest.fn().mockResolvedValue({
+              ok: false,
+              status: 418,
+              statusText: "I'm a teapot",
+              text: async () => JSON.stringify({ errors: [{ message: "Unexpected upstream status" }] })
+            }) as any
+          })
+        ).rejects.toMatchObject({
+          status: 502,
+          code: "UPSTREAM_API_ERROR"
+        })
+      } finally {
+        jest.useRealTimers()
         errorSpy.mockRestore()
       }
     })

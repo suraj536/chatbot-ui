@@ -302,7 +302,7 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
     expect(json.data.format.width).toBe(1080)
     expect(json.data.format.height).toBe(1080)
     expect(json.data.metadata.provider).toBe("gemini")
-    expect(json.data.metadata.model).toBe("gemini-3.8-flash")
+    expect(json.data.metadata.model).toBe("gemini-2.5-flash")
     expect(json.data.metadata.source).toBe("ai")
     expect(json.data.metadata.productName).toBe(validRequestBody.productName)
   })
@@ -412,21 +412,21 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
         expect(headerRequestId).toBeTruthy()
         expect(mockGenerateAdvertisingCopy).toHaveBeenCalledWith(
           expect.objectContaining({
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             requestId: headerRequestId
           })
         )
 
         const json = await response.json()
         expect(Object.keys(json).sort()).toEqual(["data", "success"])
-        expect(json.data.metadata.model).toBe("gemini-3.8-flash")
+        expect(json.data.metadata.model).toBe("gemini-2.5-flash")
 
         expect(infoSpy).toHaveBeenCalledWith(
           "AdCraft copy request started:",
           expect.objectContaining({
             requestId: headerRequestId,
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash"
+            modelId: "gemini-2.5-flash"
           })
         )
 
@@ -435,7 +435,7 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
           expect.objectContaining({
             requestId: headerRequestId,
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             mappedStatus: 200,
             durationMs: expect.any(Number)
           })
@@ -503,7 +503,7 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
           expect.objectContaining({
             requestId,
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "UPSTREAM_API_ERROR",
             mappedStatus: 502,
             durationMs: expect.any(Number)
@@ -575,7 +575,7 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
           expect.objectContaining({
             requestId,
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "INTERNAL_ERROR",
             mappedStatus: 500,
             causeCode: "ECONNRESET",
@@ -646,7 +646,7 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
           expect.objectContaining({
             requestId,
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "TIMEOUT",
             mappedStatus: 504,
             durationMs: expect.any(Number)
@@ -682,16 +682,16 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
       mockGenerateAdvertisingCopy.mockResolvedValue(mockGeneratedCopy)
 
       try {
-        process.env.ADCRAFT_GEMINI_MODEL = "gemini-2.5-flash"
+        process.env.ADCRAFT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const resConfigured = await POST({
           json: jest.fn().mockResolvedValue(geminiRequestBody)
         } as unknown as Request)
         expect(resConfigured.status).toBe(200)
         const jsonConfigured = await resConfigured.json()
-        expect(jsonConfigured.data.metadata.model).toBe("gemini-2.5-flash")
+        expect(jsonConfigured.data.metadata.model).toBe("gemini-3.5-flash-lite")
         expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            modelId: "gemini-2.5-flash"
+            modelId: "gemini-3.5-flash-lite"
           })
         )
 
@@ -701,10 +701,10 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
         } as unknown as Request)
         expect(resFallback.status).toBe(200)
         const jsonFallback = await resFallback.json()
-        expect(jsonFallback.data.metadata.model).toBe("gemini-3.8-flash")
+        expect(jsonFallback.data.metadata.model).toBe("gemini-2.5-flash")
         expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
           expect.objectContaining({
-            modelId: "gemini-3.8-flash"
+            modelId: "gemini-2.5-flash"
           })
         )
       } finally {
@@ -1135,6 +1135,125 @@ describe("POST /api/adcraft/generate-copy API Route", () => {
         )
         expect(templateJson.data.metadata.source).toBe("template")
         expect(templateJson.data.copy.headline).toContain("EcoFlask Thermos")
+      } finally {
+        infoSpy.mockRestore()
+      }
+    })
+
+    it("propagates sanitized Cloudflare error diagnostics and X-Request-Id without leaking tokens, account IDs, or prompts", async () => {
+      const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
+      try {
+        const mockSupabase = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          }
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+
+        mockGenerateCloudflareCopy.mockRejectedValueOnce(
+          new AdCopyGenerationError(
+            "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+            503,
+            "UPSTREAM_CAPACITY_UNAVAILABLE",
+            {
+              upstreamStatus: 429,
+              providerErrorCode: 3040,
+              providerReason:
+                "Capacity exceeded for https://api.cloudflare.com acct_cf_route_default_12345 cf_route_default_token_12345",
+              retryCount: 0
+            }
+          )
+        )
+
+        const response = await POST({
+          json: jest.fn().mockResolvedValue(validRequestBody)
+        } as unknown as Request)
+
+        expect(response.status).toBe(503)
+        const requestId = response.headers.get("X-Request-Id")
+        expect(requestId).toBeTruthy()
+
+        const json = await response.json()
+        expect(json.code).toBe("UPSTREAM_CAPACITY_UNAVAILABLE")
+        expect(json.diagnostics).toEqual({
+          upstreamStatus: 429,
+          providerErrorCode: 3040,
+          providerReason: "Capacity exceeded for [REDACTED_URL] [REDACTED] [REDACTED]",
+          retryCount: 0,
+          modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+        })
+
+        const serializedPayload = JSON.stringify(json)
+        const serializedLogs = JSON.stringify(errorSpy.mock.calls)
+        expect(serializedPayload).not.toContain("cf_route_default_token_12345")
+        expect(serializedPayload).not.toContain("acct_cf_route_default_12345")
+        expect(serializedPayload).not.toContain("https://")
+        expect(serializedLogs).not.toContain("cf_route_default_token_12345")
+        expect(serializedLogs).not.toContain("acct_cf_route_default_12345")
+        expect(serializedLogs).not.toContain(validRequestBody.productDescription)
+      } finally {
+        errorSpy.mockRestore()
+      }
+    })
+
+    it("uses gemini-2.5-flash by default for Gemini backup POST requests while preserving explicit alternative models and Cloudflare primary default", async () => {
+      const infoSpy = jest.spyOn(console, "info").mockImplementation(() => {})
+      try {
+        const mockSupabase = {
+          auth: {
+            getUser: jest.fn().mockResolvedValue({
+              data: { user: mockUser },
+              error: null
+            })
+          },
+          from: jest.fn().mockReturnValue({
+            select: jest.fn().mockReturnThis(),
+            eq: jest.fn().mockReturnThis(),
+            single: jest.fn().mockResolvedValue({ data: mockProfile, error: null })
+          })
+        }
+        ;(ssrModule.createServerClient as jest.Mock).mockReturnValue(mockSupabase)
+        mockGenerateAdvertisingCopy.mockResolvedValue(mockGeneratedCopy)
+        mockGenerateCloudflareCopy.mockResolvedValue(mockGeneratedCopy)
+
+        const backupRes = await POST({
+          json: jest.fn().mockResolvedValue({
+            ...validRequestBody,
+            provider: "gemini"
+          })
+        } as unknown as Request)
+        expect(backupRes.status).toBe(200)
+        expect((await backupRes.json()).data.metadata.model).toBe("gemini-2.5-flash")
+        expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ modelId: "gemini-2.5-flash" })
+        )
+
+        const explicitAltRes = await POST({
+          json: jest.fn().mockResolvedValue({
+            ...validRequestBody,
+            provider: "gemini",
+            model: "gemini-2.5-pro"
+          })
+        } as unknown as Request)
+        expect(explicitAltRes.status).toBe(200)
+        expect((await explicitAltRes.json()).data.metadata.model).toBe("gemini-2.5-pro")
+        expect(mockGenerateAdvertisingCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({ modelId: "gemini-2.5-pro" })
+        )
+
+        const primaryRes = await POST({
+          json: jest.fn().mockResolvedValue(validRequestBody)
+        } as unknown as Request)
+        expect(primaryRes.status).toBe(200)
+        expect((await primaryRes.json()).data.metadata.provider).toBe("cloudflare")
+        expect(mockGenerateCloudflareCopy).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            modelId: "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
+          })
+        )
       } finally {
         infoSpy.mockRestore()
       }

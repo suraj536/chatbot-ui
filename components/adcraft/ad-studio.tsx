@@ -6,7 +6,8 @@ import { ChatbotUIContext } from "@/context/context"
 import {
   AD_FORMATS,
   CopyProvider,
-  SupportedCopyModel
+  SupportedCopyModel,
+  SupportedGeminiModel
 } from "@/types/adcraft"
 import { useAdStudio } from "@/lib/adcraft/use-ad-studio"
 import { AdStudioConfigStep } from "./ad-studio-config-step"
@@ -40,12 +41,14 @@ export interface AdStudioProps {
   workspaceId: string
   defaultCopyProvider?: CopyProvider
   defaultCopyModel?: SupportedCopyModel
+  defaultGeminiModel?: SupportedGeminiModel
 }
 
 export const AdStudio: FC<AdStudioProps> = ({
   workspaceId,
   defaultCopyProvider,
-  defaultCopyModel
+  defaultCopyModel,
+  defaultGeminiModel
 }) => {
   const router = useRouter()
   const { selectedWorkspace } = useContext(ChatbotUIContext)
@@ -134,7 +137,11 @@ export const AdStudio: FC<AdStudioProps> = ({
     handlePrevStep,
     goToStep,
     clearNavigationError
-  } = useAdStudio(undefined, { defaultCopyProvider, defaultCopyModel })
+  } = useAdStudio(undefined, {
+    defaultCopyProvider,
+    defaultCopyModel,
+    defaultGeminiModel
+  })
 
   const handleRegenerateVariationWithWorkspace = useCallback(
     () => handleRegenerateVariationCopyAI(selectedWorkspace?.id),
@@ -452,7 +459,9 @@ export const AdStudio: FC<AdStudioProps> = ({
               onEditableBadgeTextChange={handleEditableBadgeTextChange}
               onStyleChange={handleCompositionStyleChange}
               onStylePatch={handleCompositionStylePatch}
+              productImageError={validationErrors.productImage}
               onProductImageSelect={handleProductImageSelect}
+              onProductImageRemove={handleProductImageRemove}
               onRestoreCopyFromGenerated={handleRestoreCopyFromGenerated}
               onResetCompositionStyling={handleResetCompositionStyling}
               onExportFormatChange={handleExportFormatChange}

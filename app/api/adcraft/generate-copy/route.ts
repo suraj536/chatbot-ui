@@ -259,6 +259,34 @@ export async function POST(request: Request) {
     ].filter(Boolean)
 
     if (error instanceof AdCopyGenerationError) {
+      const safeProviderReason = error.diagnostics?.providerReason
+        ? sanitizeDiagnosticText(error.diagnostics.providerReason, {
+            secrets: activeSecrets,
+            maxLength: 180,
+            stripUrls: true
+          })
+        : undefined
+
+      const safeDiagnostics = error.diagnostics
+        ? {
+            ...(typeof error.diagnostics.upstreamStatus === "number"
+              ? { upstreamStatus: error.diagnostics.upstreamStatus }
+              : {}),
+            ...(error.diagnostics.providerErrorCode !== undefined &&
+            error.diagnostics.providerErrorCode !== null
+              ? { providerErrorCode: error.diagnostics.providerErrorCode }
+              : {}),
+            ...(safeProviderReason ? { providerReason: safeProviderReason } : {}),
+            ...(typeof error.diagnostics.retryCount === "number"
+              ? { retryCount: error.diagnostics.retryCount }
+              : {}),
+            ...(typeof error.diagnostics.retryAfterSeconds === "number"
+              ? { retryAfterSeconds: error.diagnostics.retryAfterSeconds }
+              : {}),
+            ...(modelId ? { modelId } : {})
+          }
+        : undefined
+
       console.error("AdCopyGenerationError:", {
         requestId,
         provider: providerDisplayName,
@@ -269,6 +297,18 @@ export async function POST(request: Request) {
         errorName: error.name,
         status: error.status,
         code: error.code,
+        ...(safeDiagnostics?.upstreamStatus !== undefined
+          ? { upstreamStatus: safeDiagnostics.upstreamStatus }
+          : {}),
+        ...(safeDiagnostics?.providerErrorCode !== undefined
+          ? { cfErrorCode: safeDiagnostics.providerErrorCode }
+          : {}),
+        ...(safeDiagnostics?.retryCount !== undefined
+          ? { retryCount: safeDiagnostics.retryCount }
+          : {}),
+        ...(safeDiagnostics?.providerReason
+          ? { providerMessage: safeDiagnostics.providerReason }
+          : {}),
         message: sanitizeDiagnosticText(error.message, {
           secrets: activeSecrets,
           maxLength: 200,
@@ -279,7 +319,8 @@ export async function POST(request: Request) {
       return jsonWithRequestId(
         {
           message: error.message,
-          code: error.code
+          code: error.code,
+          ...(safeDiagnostics ? { diagnostics: safeDiagnostics } : {})
         },
         error.status,
         requestId

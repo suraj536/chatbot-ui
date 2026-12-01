@@ -317,8 +317,9 @@ export async function renderAdCompositionToCanvas(
     ctx.drawImage(bgImg, bg.destX, bg.destY, bg.destWidth, bg.destHeight)
   }
 
-  // 7. Layer 2: Readability Scrim (Gradient)
-  if (layout.elements.scrim) {
+  // 7 & 8. Render Scrim and Product layers strictly respecting computed layerOrder
+  const renderScrimLayer = () => {
+    if (!layout.elements.scrim) return
     const scrim = layout.elements.scrim
     const { r, g, b } = parseRgbChannels(scrim.color)
     const peakOverride = scrim.opacity
@@ -361,16 +362,144 @@ export async function renderAdCompositionToCanvas(
     }
   }
 
-  // 8. Layer 3: Product Image (with soft ambient shadow for depth)
-  const prod = layout.elements.product
-  if (productImg && prod.visible !== false) {
+  const renderProductLayer = () => {
+    const prod = layout.elements.product
+    if (!productImg || prod.visible === false) return
+
+    const prodOpacity = prod.opacity ?? 1
+    const treatment = prod.treatment ?? "none"
+    const shadow = prod.shadow ?? {
+      enabled: true,
+      intensity: 0.35,
+      blur: 28,
+      offsetX: 0,
+      offsetY: 14
+    }
+
+    // Optional visual separation treatments drawn cleanly behind the product cutout
+    if (treatment === "spotlight") {
+      const centerX = prod.x + prod.width / 2
+      const centerY = prod.y + prod.height / 2
+      const radius = Math.max(prod.width, prod.height) * 0.72
+      ctx.save()
+      ctx.globalAlpha = prodOpacity
+      if (typeof ctx.createRadialGradient === "function") {
+        const glow = ctx.createRadialGradient(
+          centerX,
+          centerY,
+          radius * 0.1,
+          centerX,
+          centerY,
+          radius
+        )
+        glow.addColorStop(0, "rgba(255, 255, 255, 0.34)")
+        glow.addColorStop(0.55, "rgba(255, 255, 255, 0.12)")
+        glow.addColorStop(1, "rgba(255, 255, 255, 0)")
+        ctx.fillStyle = glow
+        ctx.fillRect(
+          Math.max(0, centerX - radius),
+          Math.max(0, centerY - radius),
+          Math.min(canvas.width, radius * 2),
+          Math.min(canvas.height, radius * 2)
+        )
+      } else {
+        drawRoundedRect(
+          ctx,
+          prod.x,
+          prod.y,
+          prod.width,
+          prod.height,
+          Math.round(Math.min(prod.width, prod.height) * 0.2)
+        )
+        ctx.fillStyle = "rgba(255, 255, 255, 0.14)"
+        ctx.fill()
+      }
+      ctx.restore()
+    } else if (treatment === "pedestal-shadow") {
+      const contactW = Math.round(prod.width * 0.78)
+      const contactH = Math.max(14, Math.round(prod.height * 0.08))
+      const contactX = prod.x + Math.round((prod.width - contactW) / 2)
+      const contactY = Math.min(
+        canvas.height - contactH,
+        prod.y + prod.height - Math.round(contactH * 0.35)
+      )
+      const cx = contactX + contactW / 2
+      const cy = contactY + contactH / 2
+      ctx.save()
+      ctx.globalAlpha = prodOpacity * 0.85
+      if (
+        typeof ctx.createRadialGradient === "function" &&
+        typeof ctx.translate === "function" &&
+        typeof ctx.scale === "function"
+      ) {
+        ctx.translate(cx, cy)
+        ctx.scale(1, contactH / Math.max(1, contactW))
+        const r = contactW / 2
+        const contactGrad = ctx.createRadialGradient(0, 0, 0, 0, 0, r)
+        contactGrad.addColorStop(0, "rgba(0, 0, 0, 0.5)")
+        contactGrad.addColorStop(0.55, "rgba(0, 0, 0, 0.22)")
+        contactGrad.addColorStop(1, "rgba(0, 0, 0, 0)")
+        ctx.fillStyle = contactGrad
+        ctx.fillRect(-r, -r, contactW, contactW)
+      } else {
+        drawRoundedRect(ctx, contactX, contactY, contactW, contactH, contactH / 2)
+        ctx.fillStyle = "rgba(0, 0, 0, 0.35)"
+        ctx.fill()
+      }
+      ctx.restore()
+    } else if (treatment === "framed-card") {
+      const cardRadius = Math.max(12, Math.round(Math.min(prod.width, prod.height) * 0.05))
+      ctx.save()
+      ctx.globalAlpha = prodOpacity
+      if (shadow.enabled && shadow.intensity > 0) {
+        ctx.shadowColor = `rgba(0, 0, 0, ${Math.min(1, shadow.intensity * 0.75)})`
+        ctx.shadowBlur = shadow.blur
+        ctx.shadowOffsetX = shadow.offsetX
+        ctx.shadowOffsetY = shadow.offsetY
+      }
+      drawRoundedRect(ctx, prod.x, prod.y, prod.width, prod.height, cardRadius)
+      ctx.fillStyle = "rgba(255, 255, 255, 0.92)"
+      ctx.fill()
+      ctx.shadowColor = "transparent"
+      ctx.shadowBlur = 0
+      if (typeof ctx.stroke === "function") {
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.45)"
+        ctx.lineWidth = 2
+        ctx.stroke()
+      }
+      ctx.restore()
+    }
+
+    // Draw the product image itself (insetting cleanly inside framed-card if active)
+    const inset =
+      treatment === "framed-card"
+        ? Math.min(20, Math.max(8, Math.round(Math.min(prod.width, prod.height) * 0.045)))
+        : 0
+    const drawX = prod.x + inset
+    const drawY = prod.y + inset
+    const drawW = Math.max(16, prod.width - inset * 2)
+    const drawH = Math.max(16, prod.height - inset * 2)
+
     ctx.save()
-    ctx.shadowColor = "rgba(0, 0, 0, 0.35)"
-    ctx.shadowBlur = 28
-    ctx.shadowOffsetX = 0
-    ctx.shadowOffsetY = 14
-    ctx.drawImage(productImg, prod.x, prod.y, prod.width, prod.height)
+    ctx.globalAlpha = prodOpacity
+    if (treatment !== "framed-card" && shadow.enabled && shadow.intensity > 0) {
+      ctx.shadowColor = `rgba(0, 0, 0, ${Math.max(0, Math.min(1, shadow.intensity))})`
+      ctx.shadowBlur = Math.max(0, shadow.blur)
+      ctx.shadowOffsetX = shadow.offsetX
+      ctx.shadowOffsetY = shadow.offsetY
+    }
+    ctx.drawImage(productImg, drawX, drawY, drawW, drawH)
     ctx.restore()
+  }
+
+  const productIndex = layout.layerOrder.indexOf("product")
+  const scrimIndex = layout.layerOrder.indexOf("scrim")
+  if (productIndex !== -1 && (scrimIndex === -1 || productIndex < scrimIndex)) {
+    renderProductLayer()
+    renderScrimLayer()
+  } else {
+    renderScrimLayer()
+    renderProductLayer()
   }
 
   // 9. Layer 4: Brand Logo (if provided)

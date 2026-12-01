@@ -61,6 +61,13 @@ function formatFileSize(bytes: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
+const CHECKERBOARD_PREVIEW_STYLE: React.CSSProperties = {
+  backgroundImage:
+    "linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%), linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%)",
+  backgroundPosition: "0 0, 6px 6px",
+  backgroundSize: "12px 12px"
+}
+
 export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   config,
   productImage,
@@ -320,9 +327,13 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             />
 
             {productImage.dataUrl ? (
-              <div className="bg-muted/30 flex items-center justify-between rounded-lg border p-3">
+              <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
                 <div className="flex items-center space-x-3 overflow-hidden">
-                  <div className="bg-background relative size-14 shrink-0 overflow-hidden rounded-md border">
+                  <div
+                    data-testid="step1-product-preview-frame"
+                    style={CHECKERBOARD_PREVIEW_STYLE}
+                    className="bg-background relative size-14 shrink-0 overflow-hidden rounded-md border"
+                  >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={productImage.dataUrl}
@@ -330,25 +341,44 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       className="size-full object-contain"
                     />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-0.5">
                     <p className="truncate text-sm font-medium">
                       {productImage.name || "Product image"}
                     </p>
                     <p className="text-muted-foreground text-xs">
                       {formatFileSize(productImage.size)}
+                      {productImage.width && productImage.height
+                        ? ` • ${productImage.width} × ${productImage.height} px`
+                        : ""}
                     </p>
+                    {typeof productImage.hasAlpha === "boolean" && (
+                      <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                        {productImage.hasAlpha ? "Transparent Cutout" : "Opaque Photo"}
+                      </Badge>
+                    )}
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={onProductImageRemove}
-                  className="text-destructive hover:bg-destructive/10 shrink-0"
-                >
-                  <IconTrash className="mr-1 size-4" />
-                  Remove
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => productFileInputRef.current?.click()}
+                    className="h-8 text-xs"
+                  >
+                    Replace
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={onProductImageRemove}
+                    className="text-destructive hover:bg-destructive/10 h-8"
+                  >
+                    <IconTrash className="mr-1 size-4" />
+                    Remove
+                  </Button>
+                </div>
               </div>
             ) : (
               <div

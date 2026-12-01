@@ -112,16 +112,16 @@ export type SupportedTemplateCopyModel = typeof TEMPLATE_COPY_MODEL
 
 // Default and supported Gemini LLM Models for AdCraft Copy Generation (Backup / Alternative)
 export const SUPPORTED_GEMINI_MODELS = [
+  "gemini-2.5-flash",
   "gemini-3.8-flash",
   "gemini-3.5-flash-lite",
-  "gemini-2.5-flash",
   "gemini-2.5-pro",
   "gemini-2.0-flash-lite"
 ] as const
 
 export type SupportedGeminiModel = (typeof SUPPORTED_GEMINI_MODELS)[number]
 
-export const DEFAULT_GEMINI_MODEL: SupportedGeminiModel = "gemini-3.8-flash"
+export const DEFAULT_GEMINI_MODEL: SupportedGeminiModel = "gemini-2.5-flash"
 
 export const SUPPORTED_COPY_MODELS = [
   ...SUPPORTED_CLOUDFLARE_COPY_MODELS,
@@ -139,6 +139,11 @@ export interface GeminiCopyModelOption {
 
 export const GEMINI_COPY_MODEL_OPTIONS: readonly GeminiCopyModelOption[] = [
   {
+    id: "gemini-2.5-flash",
+    label: "Gemini 2.5 Flash",
+    description: "Default backup Gemini Flash model for low-latency ad copy"
+  },
+  {
     id: "gemini-3.8-flash",
     label: "Gemini 3.8 Flash",
     description: "Balanced Gemini 3 Flash model (low reasoning mode)"
@@ -147,11 +152,6 @@ export const GEMINI_COPY_MODEL_OPTIONS: readonly GeminiCopyModelOption[] = [
     id: "gemini-3.5-flash-lite",
     label: "Gemini 3.5 Flash-Lite",
     description: "Fast lightweight Gemini 3 model for structured JSON copy"
-  },
-  {
-    id: "gemini-2.5-flash",
-    label: "Gemini 2.5 Flash",
-    description: "Low-latency 2.5 Flash (subject to API project access & Dec 1 routing)"
   },
   {
     id: "gemini-2.5-pro",
@@ -853,6 +853,23 @@ export const AdImageSourceSchema = z
     }
   )
 
+export const PRODUCT_TREATMENT_OPTIONS = [
+  "none",
+  "spotlight",
+  "pedestal-shadow",
+  "framed-card"
+] as const
+
+export type ProductTreatment = (typeof PRODUCT_TREATMENT_OPTIONS)[number]
+
+export const PRODUCT_LAYER_OPTIONS = ["above-scrim", "below-scrim"] as const
+
+export type ProductLayerOrder = (typeof PRODUCT_LAYER_OPTIONS)[number]
+
+export const PRODUCT_ALIGN_OPTIONS = ["left", "center", "right"] as const
+
+export type ProductHorizontalAlign = (typeof PRODUCT_ALIGN_OPTIONS)[number]
+
 // Validated Styling Configuration
 export const AdCompositionStylingSchema = z.object({
   textPlacement: z
@@ -861,8 +878,19 @@ export const AdCompositionStylingSchema = z.object({
   productPlacement: z
     .enum(["center", "right", "bottom", "floating"] as const)
     .default("center"),
+  productAlign: z.enum(PRODUCT_ALIGN_OPTIONS).optional(),
+  productOffsetX: z.number().min(-100).max(100).optional(),
+  productOffsetY: z.number().min(-100).max(100).optional(),
   textAlign: z.enum(["left", "center", "right"] as const).optional(),
   productScale: z.number().min(0.5).max(1.25).optional(),
+  productOpacity: z.number().min(0.2).max(1).optional(),
+  productLayer: z.enum(PRODUCT_LAYER_OPTIONS).optional(),
+  productShadowEnabled: z.boolean().optional(),
+  productShadowIntensity: z.number().min(0).max(1).optional(),
+  productShadowBlur: z.number().min(0).max(80).optional(),
+  productShadowOffsetX: z.number().min(-40).max(40).optional(),
+  productShadowOffsetY: z.number().min(-20).max(60).optional(),
+  productTreatment: z.enum(PRODUCT_TREATMENT_OPTIONS).optional(),
   fontScale: z.number().min(0.8).max(1.25).optional(),
   spacing: z.enum(["compact", "normal", "relaxed"] as const).optional(),
   primaryColor: z
@@ -1013,6 +1041,17 @@ export interface AdLayoutBoundingBoxes {
   product: Rect & {
     aspectRatio: number
     visible?: boolean
+    opacity?: number
+    layer?: ProductLayerOrder
+    treatment?: ProductTreatment
+    bounds?: Rect
+    shadow?: {
+      enabled: boolean
+      intensity: number
+      blur: number
+      offsetX: number
+      offsetY: number
+    }
   }
   logo?: Rect & {
     aspectRatio: number

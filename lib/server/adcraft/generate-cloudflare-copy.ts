@@ -8,6 +8,7 @@ import {
   SupportedCloudflareCopyModel
 } from "@/types/adcraft"
 import {
+  AdCopyErrorDiagnostics,
   AdCopyGenerationError,
   buildAdCopySystemInstruction,
   buildAdCopyUserPrompt,
@@ -158,56 +159,331 @@ ADDITIONAL JSON OUTPUT CONSTRAINTS:
   }
 }
 
+interface CloudflareClassifiedError {
+  status: number
+  code: string
+  message: string
+  errorCode?: number | string
+  rawMessage?: string
+}
+
+const CLOUDFLARE_ERROR_CODE_RULES: ReadonlyArray<{
+  codes: readonly number[]
+  classify: (modelId: string) => Omit<CloudflareClassifiedError, "errorCode" | "rawMessage">
+}> = [
+  {
+    // Verified Workers AI codes 3036 & 4006: account exhausted free daily 10,000 Neuron allocation.
+    codes: [3036, 4006],
+    classify: () => ({
+      status: 429,
+      code: "DAILY_NEURON_QUOTA_EXHAUSTED",
+      message:
+        "Cloudflare Workers AI daily free Neuron quota exhausted (10,000 Neurons/day). Wait for the daily reset, upgrade your Cloudflare plan, or switch to Google Gemini backup."
+    })
+  },
+  {
+    // Verified Workers AI code 3040: temporary GPU inference capacity unavailability.
+    codes: [3040],
+    classify: () => ({
+      status: 503,
+      code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+      message:
+        "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup."
+    })
+  },
+  {
+    // Verified Workers AI code 3021: per-minute request/rate limiting.
+    codes: [3021],
+    classify: () => ({
+      status: 429,
+      code: "RATE_LIMIT_EXCEEDED",
+      message:
+        "Cloudflare Workers AI rate limit reached. Please wait briefly and try again, or switch to Google Gemini backup."
+    })
+  },
+  {
+    // Verified Workers AI code 5035: selected model requires Cloudflare Workers Paid plan.
+    codes: [5035],
+    classify: modelId => ({
+      status: 403,
+      code: "MODEL_PLAN_REQUIRED",
+      message: `Selected Cloudflare model '${modelId}' requires a Cloudflare Workers Paid plan. Please select another model, upgrade your plan, or switch to Google Gemini backup.`
+    })
+  },
+  {
+    // Verified Workers AI code 5016: model license agreement must be accepted on Cloudflare account.
+    codes: [5016],
+    classify: modelId => ({
+      status: 403,
+      code: "MODEL_LICENSE_REQUIRED",
+      message: `Selected Cloudflare model '${modelId}' requires accepting its model license agreement in your Cloudflare account. Please accept the license, select another model, or switch to Google Gemini backup.`
+    })
+  },
+  {
+    // Verified Workers AI code 3006: request payload / token input too large.
+    codes: [3006],
+    classify: () => ({
+      status: 413,
+      code: "REQUEST_TOO_LARGE",
+      message:
+        "Campaign input exceeds Cloudflare Workers AI request size limits. Please shorten your description or switch to Google Gemini backup."
+    })
+  },
+  {
+    // Verified Workers AI codes 3007 & 3008: inference execution timeout / aborted upstream.
+    codes: [3007, 3008],
+    classify: () => ({
+      status: 504,
+      code: "TIMEOUT",
+      message:
+        "Cloudflare Workers AI upstream request timed out. Please try again or switch to Google Gemini backup."
+    })
+  },
+  {
+    // Verified Workers AI code 5028: deprecated / retired model.
+    codes: [5028],
+    classify: modelId => ({
+      status: 410,
+      code: "MODEL_NOT_AVAILABLE",
+      message: `Selected Cloudflare model '${modelId}' is deprecated or no longer available. Please select another model or switch providers.`
+    })
+  },
+  {
+    // Verified Workers AI codes 3042 & 5007: invalid or unknown model identifier.
+    codes: [3042, 5007],
+    classify: modelId => ({
+      status: 404,
+      code: "MODEL_NOT_AVAILABLE",
+      message: `Selected Cloudflare model '${modelId}' is unavailable or not enabled for your account. Please select another model or switch providers.`
+    })
+  },
+  {
+    // Verified Workers AI codes 3003 & 5004: invalid request payload / parameters.
+    codes: [3003, 5004],
+    classify: () => ({
+      status: 400,
+      code: "INVALID_REQUEST",
+      message:
+        "Invalid Cloudflare Workers AI copy generation request. Please check your campaign parameters."
+    })
+  }
+]
+
+function parseSafeRetryAfterSeconds(
+  headers: Headers | undefined | null
+): number | undefined {
+  if (!headers || typeof headers.get !== "function") return undefined
+  const raw = headers.get("retry-after") ?? headers.get("Retry-After")
+  if (!raw) return undefined
+  const trimmed = raw.trim()
+  if (/^\d+$/.test(trimmed)) {
+    const seconds = Number(trimmed)
+    return Number.isFinite(seconds) && seconds >= 0 && seconds <= 86400
+      ? seconds
+      : undefined
+  }
+  const dateMs = Date.parse(trimmed)
+  if (Number.isFinite(dateMs)) {
+    const deltaSeconds = Math.ceil((dateMs - Date.now()) / 1000)
+    return deltaSeconds >= 0 && deltaSeconds <= 86400 ? deltaSeconds : undefined
+  }
+  return undefined
+}
+
+function extractCloudflareErrorDetails(
+  data: any,
+  statusText: string,
+  rawBodyFallback?: string
+): {
+  numericCode?: number
+  errorCode?: number | string
+  rawDetails: string
+} {
+  const errorsList = Array.isArray(data?.errors) ? data.errors : []
+  const matchedErr =
+    errorsList.find(
+      (entry: any) =>
+        entry &&
+        (typeof entry.code === "number" ||
+          typeof entry.code === "string" ||
+          typeof entry.message === "string")
+    ) ?? null
+
+  const candidateCode =
+    matchedErr?.code ?? data?.error?.code ?? data?.code ?? undefined
+  let numericCode: number | undefined
+  let errorCode: number | string | undefined
+
+  if (typeof candidateCode === "number" && Number.isFinite(candidateCode)) {
+    numericCode = candidateCode
+    errorCode = candidateCode
+  } else if (typeof candidateCode === "string" && candidateCode.trim()) {
+    const trimmed = candidateCode.trim()
+    if (/^\d+$/.test(trimmed)) {
+      numericCode = Number(trimmed)
+      errorCode = numericCode
+    } else {
+      errorCode = trimmed
+    }
+  }
+
+  const fallbackPlainText =
+    rawBodyFallback && !/^\s*</.test(rawBodyFallback) && rawBodyFallback.trim()
+      ? rawBodyFallback.trim()
+      : undefined
+
+  const rawDetails =
+    (typeof matchedErr?.message === "string" && matchedErr.message.trim()) ||
+    (typeof data?.error?.message === "string" && data.error.message.trim()) ||
+    (typeof data?.error === "string" && data.error.trim()) ||
+    (typeof data?.message === "string" && data.message.trim()) ||
+    fallbackPlainText ||
+    statusText ||
+    "Unknown upstream error"
+
+  return { numericCode, errorCode, rawDetails }
+}
+
+function buildCloudflareDiagnostics(options: {
+  upstreamStatus?: number
+  errorCode?: number | string
+  rawMessage?: string
+  secrets: string[]
+  retryCount: number
+  retryAfterSeconds?: number
+}): AdCopyErrorDiagnostics {
+  const safeReason = sanitizeDiagnosticText(options.rawMessage, {
+    secrets: options.secrets,
+    maxLength: 180,
+    stripUrls: true
+  })
+
+  return {
+    ...(typeof options.upstreamStatus === "number"
+      ? { upstreamStatus: options.upstreamStatus }
+      : {}),
+    ...(options.errorCode !== undefined && options.errorCode !== null
+      ? { providerErrorCode: options.errorCode }
+      : {}),
+    ...(safeReason ? { providerReason: safeReason } : {}),
+    retryCount: options.retryCount,
+    ...(typeof options.retryAfterSeconds === "number"
+      ? { retryAfterSeconds: options.retryAfterSeconds }
+      : {})
+  }
+}
+
 function classifyCloudflareCopyHttpError(
   httpStatus: number,
   data: any,
   statusText: string,
-  modelId: string
-): {
-  status: number
-  code: string
-  message: string
-  errorCode?: number
-  rawMessage?: string
-} {
-  const firstErr = Array.isArray(data?.errors) ? data.errors[0] : null
-  const errCode = typeof firstErr?.code === "number" ? firstErr.code : undefined
-  const rawDetails =
-    (typeof firstErr?.message === "string" && firstErr.message) ||
-    (typeof data?.error === "string" && data.error) ||
-    statusText ||
-    "Unknown upstream error"
+  modelId: string,
+  rawBodyFallback?: string
+): CloudflareClassifiedError {
+  const { numericCode, errorCode, rawDetails } = extractCloudflareErrorDetails(
+    data,
+    statusText,
+    rawBodyFallback
+  )
   const lower = rawDetails.toLowerCase()
 
-  const isQuotaOrRate =
-    httpStatus === 429 ||
-    httpStatus === 402 ||
-    lower.includes("rate limit") ||
-    lower.includes("quota") ||
-    lower.includes("neuron") ||
-    lower.includes("limit exceeded") ||
-    lower.includes("insufficient") ||
-    errCode === 3036 ||
-    errCode === 4006
+  // Precedence 1: Verified Cloudflare Workers AI error codes
+  if (numericCode !== undefined) {
+    for (const rule of CLOUDFLARE_ERROR_CODE_RULES) {
+      if (rule.codes.includes(numericCode)) {
+        return {
+          ...rule.classify(modelId),
+          errorCode,
+          rawMessage: rawDetails
+        }
+      }
+    }
+  }
 
-  if (isQuotaOrRate) {
+  // Precedence 2: Explicit unambiguous daily Neuron or capacity wording on 429 / 200 envelopes
+  if (
+    (httpStatus === 429 || httpStatus === 200) &&
+    /(daily free allocation|10,?000\s+neurons|free daily neuron)/i.test(rawDetails)
+  ) {
     return {
       status: 429,
-      code: "RATE_LIMIT_OR_CREDITS_EXHAUSTED",
+      code: "DAILY_NEURON_QUOTA_EXHAUSTED",
       message:
-        "Cloudflare Workers AI rate limit reached or free daily Neuron quota exhausted. Please switch to Google Gemini backup or try again later.",
-      errorCode: errCode,
+        "Cloudflare Workers AI daily free Neuron quota exhausted (10,000 Neurons/day). Wait for the daily reset, upgrade your Cloudflare plan, or switch to Google Gemini backup.",
+      errorCode,
       rawMessage: rawDetails
     }
   }
 
-  if (httpStatus === 401 || httpStatus === 403) {
+  if (
+    (httpStatus === 429 || httpStatus === 200) &&
+    /(out of capacity|capacity exceeded|gpu capacity)/i.test(rawDetails)
+  ) {
+    return {
+      status: 503,
+      code: "UPSTREAM_CAPACITY_UNAVAILABLE",
+      message:
+        "Cloudflare Workers AI is temporarily out of GPU capacity for this model. Please retry shortly or switch to Google Gemini backup.",
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  // Precedence 3: Reliable HTTP status mapping
+  if (httpStatus === 402) {
+    return {
+      status: 402,
+      code: "BILLING_REQUIRED",
+      message:
+        "Cloudflare Workers AI billing or spending limit restriction encountered (payment required). Please verify your Cloudflare billing settings or switch to Google Gemini backup.",
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 429) {
+    return {
+      status: 429,
+      code: "RATE_LIMIT_EXCEEDED",
+      message:
+        "Cloudflare Workers AI rate limit reached. Please wait briefly and try again, or switch to Google Gemini backup.",
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 401) {
     return {
       status: 400,
       code: "INVALID_API_KEY_OR_REQUEST",
       message:
         "Cloudflare Workers AI authentication failed. Please verify your server Cloudflare credentials or switch to Google Gemini backup.",
-      errorCode: errCode,
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 403) {
+    if (
+      numericCode === 10000 ||
+      /\b(authentication|invalid token|unauthorized|bearer)\b/i.test(lower)
+    ) {
+      return {
+        status: 400,
+        code: "INVALID_API_KEY_OR_REQUEST",
+        message:
+          "Cloudflare Workers AI authentication failed. Please verify your server Cloudflare credentials or switch to Google Gemini backup.",
+        errorCode,
+        rawMessage: rawDetails
+      }
+    }
+
+    return {
+      status: 403,
+      code: "PERMISSION_DENIED",
+      message:
+        "Cloudflare Workers AI denied access for this account or API token permissions. Please verify your token permissions or switch to Google Gemini backup.",
+      errorCode,
       rawMessage: rawDetails
     }
   }
@@ -217,7 +493,39 @@ function classifyCloudflareCopyHttpError(
       status: 404,
       code: "MODEL_NOT_AVAILABLE",
       message: `Selected Cloudflare model '${modelId}' is unavailable or not enabled for your account. Please select another model or switch providers.`,
-      errorCode: errCode,
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 410) {
+    return {
+      status: 410,
+      code: "MODEL_NOT_AVAILABLE",
+      message: `Selected Cloudflare model '${modelId}' is deprecated or no longer available. Please select another model or switch providers.`,
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 408 || httpStatus === 504) {
+    return {
+      status: 504,
+      code: "TIMEOUT",
+      message:
+        "Cloudflare Workers AI upstream request timed out. Please try again or switch to Google Gemini backup.",
+      errorCode,
+      rawMessage: rawDetails
+    }
+  }
+
+  if (httpStatus === 413) {
+    return {
+      status: 413,
+      code: "REQUEST_TOO_LARGE",
+      message:
+        "Campaign input exceeds Cloudflare Workers AI request size limits. Please shorten your description or switch to Google Gemini backup.",
+      errorCode,
       rawMessage: rawDetails
     }
   }
@@ -225,10 +533,10 @@ function classifyCloudflareCopyHttpError(
   if (httpStatus === 400 || httpStatus === 422) {
     return {
       status: 400,
-      code: "INVALID_API_KEY_OR_REQUEST",
+      code: "INVALID_REQUEST",
       message:
         "Invalid Cloudflare Workers AI copy generation request. Please check your campaign parameters.",
-      errorCode: errCode,
+      errorCode,
       rawMessage: rawDetails
     }
   }
@@ -239,7 +547,7 @@ function classifyCloudflareCopyHttpError(
       code: "UPSTREAM_SERVICE_UNAVAILABLE",
       message:
         "Cloudflare Workers AI service is temporarily unavailable. Please try again shortly or switch to Google Gemini backup.",
-      errorCode: errCode,
+      errorCode,
       rawMessage: rawDetails
     }
   }
@@ -249,7 +557,7 @@ function classifyCloudflareCopyHttpError(
     code: "UPSTREAM_API_ERROR",
     message:
       "Cloudflare Workers AI failed to generate advertising copy. Please try again or switch to Google Gemini backup.",
-    errorCode: errCode,
+    errorCode,
     rawMessage: rawDetails
   }
 }
@@ -461,8 +769,23 @@ export async function generateCloudflareCopy({
           response.status,
           errorJson,
           response.statusText || "",
-          modelId
+          modelId,
+          rawBodyText
         )
+        const retryAfterSeconds = parseSafeRetryAfterSeconds(response.headers)
+        const diagnostics = buildCloudflareDiagnostics({
+          upstreamStatus: response.status,
+          errorCode: classified.errorCode,
+          rawMessage: classified.rawMessage,
+          secrets: [
+            cleanToken,
+            cleanAccountId,
+            request.productDescription,
+            request.productName
+          ],
+          retryCount: attempt - 1,
+          retryAfterSeconds
+        })
         const now = Date.now()
         const remainingBudgetMs = Math.max(0, deadlineAt - now)
         const canRetry =
@@ -479,31 +802,24 @@ export async function generateCloudflareCopy({
           modelId,
           attempt,
           maxAttempts: CLOUDFLARE_COPY_TOTAL_ATTEMPTS,
+          retryCount: attempt - 1,
           willRetry,
           ...(willRetry ? { retryDelayMs } : {}),
           upstreamStatus: response.status,
           mappedStatus: classified.status,
           errorCategory: classified.code,
           cfErrorCode: classified.errorCode,
+          ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
           durationMs: now - startedAt,
-          providerMessage:
-            sanitizeDiagnosticText(classified.rawMessage, {
-              secrets: [
-                cleanToken,
-                cleanAccountId,
-                request.productDescription,
-                request.productName
-              ],
-              maxLength: 200,
-              stripUrls: true
-            }) || "No details"
+          providerMessage: diagnostics.providerReason || "No details"
         })
 
         if (!willRetry) {
           throw new AdCopyGenerationError(
             classified.message,
             classified.status,
-            classified.code
+            classified.code,
+            diagnostics
           )
         }
 
@@ -583,22 +899,42 @@ export async function generateCloudflareCopy({
       "Generation rejected",
       modelId
     )
+    const isGenericFallback = classified.code === "UPSTREAM_API_ERROR"
+    const mappedStatus = isGenericFallback ? 502 : classified.status
+    const errorCategory = isGenericFallback ? "GENERATION_REJECTED" : classified.code
+    const message = isGenericFallback
+      ? "Cloudflare Workers AI could not generate structured copy for this request. Please retry or switch to Google Gemini backup."
+      : classified.message
+    const diagnostics = buildCloudflareDiagnostics({
+      upstreamStatus: response.status,
+      errorCode: classified.errorCode,
+      rawMessage: classified.rawMessage,
+      secrets: [
+        cleanToken,
+        cleanAccountId,
+        request.productDescription,
+        request.productName
+      ],
+      retryCount: successfulAttempt - 1
+    })
     console.error("Cloudflare Workers AI returned generation failure payload:", {
       requestId: correlationId,
       provider: CLOUDFLARE_PROVIDER_NAME,
       modelId,
       attempt: successfulAttempt,
-      errorCategory: classified.status === 429 ? classified.code : "GENERATION_REJECTED",
-      mappedStatus: classified.status === 429 ? 429 : 502,
+      retryCount: successfulAttempt - 1,
+      errorCategory,
+      upstreamStatus: response.status,
+      mappedStatus,
       cfErrorCode: classified.errorCode,
-      durationMs: Date.now() - startedAt
+      durationMs: Date.now() - startedAt,
+      providerMessage: diagnostics.providerReason || "No details"
     })
     throw new AdCopyGenerationError(
-      classified.status === 429
-        ? classified.message
-        : "Cloudflare Workers AI could not generate structured copy for this request. Please retry or switch to Google Gemini backup.",
-      classified.status === 429 ? 429 : 502,
-      classified.status === 429 ? classified.code : "GENERATION_REJECTED"
+      message,
+      mappedStatus,
+      errorCategory,
+      diagnostics
     )
   }
 

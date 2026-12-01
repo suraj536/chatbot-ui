@@ -161,8 +161,9 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       }
     })
 
-    it("uses gemini-3.8-flash as DEFAULT_GEMINI_MODEL and rejects retired gemini-2.0-flash", () => {
-      expect(DEFAULT_GEMINI_MODEL).toBe("gemini-3.8-flash")
+    it("uses gemini-2.5-flash as DEFAULT_GEMINI_MODEL, retains supported alternatives, and rejects retired gemini-2.0-flash", () => {
+      expect(DEFAULT_GEMINI_MODEL).toBe("gemini-2.5-flash")
+      expect(SUPPORTED_GEMINI_MODELS).toContain("gemini-2.5-flash")
       expect(SUPPORTED_GEMINI_MODELS).toContain("gemini-3.8-flash")
       expect(SUPPORTED_GEMINI_MODELS).not.toContain("gemini-2.0-flash")
 
@@ -170,11 +171,11 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       const retiredParsed = AdGenerationRequestSchema.safeParse(retiredModel)
       expect(retiredParsed.success).toBe(false)
 
-      const migratedModel = { ...validRequest, model: "gemini-3.8-flash" as const }
+      const migratedModel = { ...validRequest, model: "gemini-2.5-flash" as const }
       const migratedParsed = AdGenerationRequestSchema.safeParse(migratedModel)
       expect(migratedParsed.success).toBe(true)
       if (migratedParsed.success) {
-        expect(migratedParsed.data.model).toBe("gemini-3.8-flash")
+        expect(migratedParsed.data.model).toBe("gemini-2.5-flash")
       }
     })
 
@@ -352,7 +353,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       expect(mockFetch).toHaveBeenCalledTimes(1)
       const [calledUrl, calledInit] = mockFetch.mock.calls[0]
       expect(calledUrl).toBe(
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse"
       )
       expect(calledInit.method).toBe("POST")
       expect(calledInit.headers).toEqual({
@@ -364,7 +365,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
         temperature: 0.4,
         responseMimeType: "application/json",
         thinkingConfig: {
-          thinkingLevel: "low"
+          thinkingBudget: 0
         }
       })
       expect(parsedBody.systemInstruction?.parts?.[0]?.text).toBeTruthy()
@@ -849,7 +850,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
     it("logs safe network error cause fields without logging raw exception objects, URLs, headers, or API keys", async () => {
       const errorSpy = jest.spyOn(console, "error").mockImplementation(() => {})
       const networkError: any = new TypeError(
-        `fetch failed calling https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent?key=${sensitiveKey}`
+        `fetch failed calling https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${sensitiveKey}`
       )
       networkError.cause = {
         code: "ENOTFOUND",
@@ -881,7 +882,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-net",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "UPSTREAM_NETWORK_ERROR",
             upstreamStatus: null,
             mappedStatus: 502,
@@ -967,7 +968,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-malformed",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "MALFORMED_AI_RESPONSE",
             upstreamStatus: 200,
             mappedStatus: 502
@@ -979,7 +980,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-schema",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "SCHEMA_VALIDATION_ERROR",
             upstreamStatus: 200,
             mappedStatus: 502,
@@ -1024,7 +1025,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-timeout",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "TIMEOUT",
             upstreamStatus: null,
             mappedStatus: 504,
@@ -1123,7 +1124,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-success",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             upstreamStatus: 200,
             mappedStatus: 200,
             durationMs: expect.any(Number)
@@ -1181,7 +1182,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-timer-fetch",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "TIMEOUT",
             upstreamStatus: null,
             mappedStatus: 504,
@@ -1235,7 +1236,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-timer-body",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "TIMEOUT",
             upstreamStatus: 200,
             mappedStatus: 504,
@@ -1279,7 +1280,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-corr-stream-err",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "UPSTREAM_NETWORK_ERROR",
             upstreamStatus: 200,
             mappedStatus: 502,
@@ -1307,11 +1308,11 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       }
     })
 
-    it("includes gemini-2.5-flash and gemini-3.5-flash-lite with matching UI metadata options", () => {
+    it("includes gemini-2.5-flash as first option and preserves alternative Gemini models", () => {
       expect(SUPPORTED_GEMINI_MODELS).toEqual([
+        "gemini-2.5-flash",
         "gemini-3.8-flash",
         "gemini-3.5-flash-lite",
-        "gemini-2.5-flash",
         "gemini-2.5-pro",
         "gemini-2.0-flash-lite"
       ])
@@ -1324,24 +1325,25 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
       expect(isSupportedGeminiModel(null)).toBe(false)
     })
 
-    it("resolves valid ADCRAFT_GEMINI_MODEL env overrides and safely falls back to DEFAULT_GEMINI_MODEL on invalid/empty values", () => {
+    it("resolves valid ADCRAFT_GEMINI_MODEL env overrides and safely falls back to DEFAULT_GEMINI_MODEL (gemini-2.5-flash) on invalid/empty values", () => {
       delete process.env.ADCRAFT_GEMINI_MODEL
+      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
       expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
 
-      process.env.ADCRAFT_GEMINI_MODEL = "  gemini-2.5-flash  "
-      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
+      process.env.ADCRAFT_GEMINI_MODEL = "  gemini-3.8-flash  "
+      expect(resolveDefaultGeminiModel()).toBe("gemini-3.8-flash")
 
       process.env.ADCRAFT_GEMINI_MODEL = "gemini-3.5-flash-lite"
       expect(resolveDefaultGeminiModel()).toBe("gemini-3.5-flash-lite")
 
       process.env.ADCRAFT_GEMINI_MODEL = ""
-      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
 
       process.env.ADCRAFT_GEMINI_MODEL = "gemini-2.0-flash"
-      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
 
       process.env.ADCRAFT_GEMINI_MODEL = "unsupported-model-123"
-      expect(resolveDefaultGeminiModel()).toBe(DEFAULT_GEMINI_MODEL)
+      expect(resolveDefaultGeminiModel()).toBe("gemini-2.5-flash")
     })
 
     it("selects model-specific thinkingConfig cleanly without incompatible parameters", () => {
@@ -2381,7 +2383,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           expect.objectContaining({
             requestId: "req-sse-stall-timeout",
             provider: "Google Gemini",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "TIMEOUT",
             upstreamStatus: 200,
             mappedStatus: 504,
@@ -2436,7 +2438,7 @@ describe("AdCraft AI — Phase A1 Unit Tests", () => {
           "AdCraft Gemini response read failure:",
           expect.objectContaining({
             requestId: "req-sse-network-drop",
-            modelId: "gemini-3.8-flash",
+            modelId: "gemini-2.5-flash",
             errorCategory: "UPSTREAM_NETWORK_ERROR",
             upstreamStatus: 200,
             mappedStatus: 502,

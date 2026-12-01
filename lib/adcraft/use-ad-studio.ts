@@ -1,4 +1,13 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from "react"
+import {
+  useState,
+  useCallback,
+  useRef,
+  useEffect,
+  useMemo,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction
+} from "react"
 import {
   AD_FORMATS,
   AD_PLATFORMS,
@@ -29,10 +38,20 @@ import {
   getVisualProviderForModel,
   isSupportedCopyModel,
   isSupportedCopyProvider,
+  isSupportedGeminiModel,
   resolveDefaultCopyModel,
-  resolveDefaultCopyProvider
+  resolveDefaultCopyProvider,
+  resolveDefaultGeminiModel
 } from "@/types/adcraft"
 import { renderAdComposition } from "./canvas-renderer"
+import {
+  MAX_IMAGE_DIMENSION,
+  MIN_IMAGE_DIMENSION,
+  extractImageMetadataFromDataUrl,
+  hasDisallowedImagePayload,
+  probeImageInBrowser,
+  validateImageDimensions
+} from "./image-asset-helpers"
 import {
   AdExportFormat,
   BatchExportSummary,
@@ -55,6 +74,12 @@ export type {
   BatchExportSummary,
   LastExportResult
 } from "./composition-helpers"
+export {
+  MAX_IMAGE_DIMENSION,
+  MIN_IMAGE_DIMENSION,
+  extractImageMetadataFromDataUrl,
+  validateImageDimensions
+} from "./image-asset-helpers"
 
 export const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024 // 10MB
 export const ALLOWED_IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp"]
@@ -95,6 +120,10 @@ export interface AdStudioAsset {
   dataUrl: string | null
   name: string | null
   size: number | null
+  width?: number | null
+  height?: number | null
+  hasAlpha?: boolean | null
+  mimeType?: string | null
 }
 
 export interface AdStudioConfig {
@@ -141,6 +170,12 @@ export interface CopyGenerationErrorDetails {
   requestId?: string
   status?: number
   provider?: CopyProvider
+  upstreamStatus?: number
+  providerErrorCode?: number | string
+  providerReason?: string
+  retryCount?: number
+  retryAfterSeconds?: number
+  modelId?: string
 }
 
 export interface GeneratedCopyMetadata {
@@ -150,6 +185,7 @@ export interface GeneratedCopyMetadata {
 }
 
 const SAFE_DIAGNOSTIC_TOKEN_REGEX = /^[A-Za-z0-9._:-]{1,64}$/
+const SAFE_MODEL_ID_REGEX = /^[A-Za-z0-9@._:/-]{1,100}$/
 
 function sanitizeClientErrorMessage(raw: unknown, fallback: string): string {
   if (typeof raw !== "string") return fallback
@@ -168,6 +204,15 @@ function sanitizeClientDiagnosticToken(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined
   const trimmed = raw.trim()
   if (!trimmed || !SAFE_DIAGNOSTIC_TOKEN_REGEX.test(trimmed)) {
+    return undefined
+  }
+  return trimmed
+}
+
+function sanitizeClientModelId(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || !SAFE_MODEL_ID_REGEX.test(trimmed)) {
     return undefined
   }
   return trimmed
@@ -244,6 +289,13 @@ export function validateImageFile(file: File): { valid: boolean; error?: string 
     return {
       valid: false,
       error: `Unsupported image format (${file.type || "unknown"}). Only PNG, JPEG, and WebP are supported.`
+    }
+  }
+
+  if (file.size <= 0) {
+    return {
+      valid: false,
+      error: "Image file is empty. Please choose a valid PNG, JPEG, or WebP image."
     }
   }
 
@@ -500,6 +552,7 @@ export function validateConfigStep3(input: VisualStepValidationInput): {
 export interface UseAdStudioOptions {
   defaultCopyProvider?: CopyProvider
   defaultCopyModel?: SupportedCopyModel
+  defaultGeminiModel?: SupportedGeminiModel
 }
 
 /**
@@ -518,12 +571,38 @@ export function useAdStudio(
     : hasOptionModel
       ? getCopyProviderForModel(options?.defaultCopyModel)
       : DEFAULT_COPY_PROVIDER
+  const resolvedDefaultGeminiModel: SupportedGeminiModel =
+    isSupportedGeminiModel(options?.defaultGeminiModel)
+      ? options!.defaultGeminiModel
+      : resolvedDefaultCopyProvider === "gemini" &&
+          isSupportedGeminiModel(options?.defaultCopyModel)
+        ? options!.defaultCopyModel
+        : resolveDefaultGeminiModel()
   const resolvedDefaultCopyModel: SupportedCopyModel =
     hasOptionModel &&
     getCopyProviderForModel(options?.defaultCopyModel) ===
       resolvedDefaultCopyProvider
       ? (options!.defaultCopyModel as SupportedCopyModel)
-      : resolveDefaultCopyModel(resolvedDefaultCopyProvider)
+      : resolvedDefaultCopyProvider === "gemini"
+        ? resolvedDefaultGeminiModel
+        : resolveDefaultCopyModel(resolvedDefaultCopyProvider)
+
+  const resolveProviderDefaultModel = useCallback(
+    (provider: CopyProvider): SupportedCopyModel => {
+      if (provider === "gemini") {
+        return resolvedDefaultGeminiModel
+      }
+      if (provider === resolvedDefaultCopyProvider) {
+        return resolvedDefaultCopyModel
+      }
+      return getDefaultCopyModelForProvider(provider)
+    },
+    [
+      resolvedDefaultCopyModel,
+      resolvedDefaultCopyProvider,
+      resolvedDefaultGeminiModel
+    ]
+  )
 
   const hasInitialModel = isSupportedCopyModel(initialState?.copyModel)
   const initialCopyProvider: CopyProvider = isSupportedCopyProvider(
@@ -538,7 +617,9 @@ export function useAdStudio(
     getCopyProviderForModel(initialState?.copyModel) === initialCopyProvider
       ? (initialState!.copyModel as SupportedCopyModel)
       : initialState?.copyProvider
-        ? getDefaultCopyModelForProvider(initialCopyProvider)
+        ? initialCopyProvider === "gemini"
+          ? resolvedDefaultGeminiModel
+          : getDefaultCopyModelForProvider(initialCopyProvider)
         : resolvedDefaultCopyModel
 
   const initialVisualModel: SupportedVisualModel =
@@ -838,49 +919,123 @@ export function useAdStudio(
     []
   )
 
-  const handleProductImageSelect = useCallback(async (file: File): Promise<boolean> => {
-    const seq = ++productSelectionSeqRef.current
+  const selectImageAsset = useCallback(
+    async (
+      file: File,
+      field: "productImage" | "logoImage",
+      seqRef: MutableRefObject<number>,
+      setter: Dispatch<SetStateAction<AdStudioAsset>>,
+      label: string
+    ): Promise<boolean> => {
+      const seq = ++seqRef.current
 
-    const validation = validateImageFile(file)
-    if (!validation.valid) {
-      if (seq === productSelectionSeqRef.current) {
-        setValidationErrors(prev => ({
-          ...prev,
-          productImage: validation.error || "Invalid product image"
-        }))
-      }
-      return false
-    }
-
-    try {
-      const dataUrl = await readFileAsDataUrl(file)
-      // Only commit if this operation is still the latest initiated selection
-      if (seq !== productSelectionSeqRef.current) {
+      const validation = validateImageFile(file)
+      if (!validation.valid) {
+        if (seq === seqRef.current) {
+          setValidationErrors(prev => ({
+            ...prev,
+            [field]: validation.error || `Invalid ${label}`
+          }))
+        }
         return false
       }
 
-      setProductImage({
-        file,
-        dataUrl,
-        name: file.name,
-        size: file.size
-      })
-      setValidationErrors(prev => {
-        const next = { ...prev }
-        delete next.productImage
-        return next
-      })
-      return true
-    } catch (err: any) {
-      if (seq === productSelectionSeqRef.current) {
-        setValidationErrors(prev => ({
-          ...prev,
-          productImage: "Failed to read product image file"
-        }))
+      try {
+        const dataUrl = await readFileAsDataUrl(file)
+        if (seq !== seqRef.current) {
+          return false
+        }
+
+        if (hasDisallowedImagePayload(dataUrl)) {
+          setValidationErrors(prev => ({
+            ...prev,
+            [field]: "File content does not match a valid PNG, JPEG, or WebP image."
+          }))
+          return false
+        }
+
+        let meta = extractImageMetadataFromDataUrl(dataUrl)
+        if (!meta) {
+          const domDims = await probeImageInBrowser(dataUrl)
+          if (seq !== seqRef.current) {
+            return false
+          }
+          if (domDims) {
+            meta = {
+              width: domDims.width,
+              height: domDims.height,
+              mimeType:
+                file.type === "image/jpeg" || file.type === "image/webp"
+                  ? file.type
+                  : "image/png",
+              hasAlpha: file.type !== "image/jpeg"
+            }
+          }
+        }
+
+        if (meta) {
+          const dimCheck = validateImageDimensions(meta.width, meta.height)
+          if (!dimCheck.valid) {
+            if (seq === seqRef.current) {
+              setValidationErrors(prev => ({
+                ...prev,
+                [field]: dimCheck.error || `Invalid ${label} dimensions`
+              }))
+            }
+            return false
+          }
+        }
+
+        setter({
+          file,
+          dataUrl,
+          name: file.name,
+          size: file.size,
+          ...(meta
+            ? {
+                width: meta.width,
+                height: meta.height,
+                hasAlpha: meta.hasAlpha,
+                mimeType: meta.mimeType
+              }
+            : {
+                mimeType: file.type || null
+              })
+        })
+        setValidationErrors(prev => {
+          const next = { ...prev }
+          delete next[field]
+          return next
+        })
+        return true
+      } catch (err: any) {
+        if (seq === seqRef.current) {
+          const message =
+            typeof err?.message === "string" && err.message.trim()
+              ? err.message.trim()
+              : `Failed to read ${label} file`
+          setValidationErrors(prev => ({
+            ...prev,
+            [field]: message
+          }))
+        }
+        return false
       }
-      return false
-    }
-  }, [])
+    },
+    []
+  )
+
+  const handleProductImageSelect = useCallback(
+    (file: File): Promise<boolean> =>
+      selectImageAsset(
+        file,
+        "productImage",
+        productSelectionSeqRef,
+        setProductImage,
+        "product image"
+      ),
+    [selectImageAsset]
+  )
 
   const handleProductImageRemove = useCallback(() => {
     productSelectionSeqRef.current++
@@ -892,49 +1047,17 @@ export function useAdStudio(
     })
   }, [])
 
-  const handleLogoImageSelect = useCallback(async (file: File): Promise<boolean> => {
-    const seq = ++logoSelectionSeqRef.current
-
-    const validation = validateImageFile(file)
-    if (!validation.valid) {
-      if (seq === logoSelectionSeqRef.current) {
-        setValidationErrors(prev => ({
-          ...prev,
-          logoImage: validation.error || "Invalid logo image"
-        }))
-      }
-      return false
-    }
-
-    try {
-      const dataUrl = await readFileAsDataUrl(file)
-      // Only commit if this operation is still the latest initiated selection
-      if (seq !== logoSelectionSeqRef.current) {
-        return false
-      }
-
-      setLogoImage({
+  const handleLogoImageSelect = useCallback(
+    (file: File): Promise<boolean> =>
+      selectImageAsset(
         file,
-        dataUrl,
-        name: file.name,
-        size: file.size
-      })
-      setValidationErrors(prev => {
-        const next = { ...prev }
-        delete next.logoImage
-        return next
-      })
-      return true
-    } catch (err: any) {
-      if (seq === logoSelectionSeqRef.current) {
-        setValidationErrors(prev => ({
-          ...prev,
-          logoImage: "Failed to read logo image file"
-        }))
-      }
-      return false
-    }
-  }, [])
+        "logoImage",
+        logoSelectionSeqRef,
+        setLogoImage,
+        "logo image"
+      ),
+    [selectImageAsset]
+  )
 
   const handleLogoImageRemove = useCallback(() => {
     logoSelectionSeqRef.current++
@@ -1002,7 +1125,7 @@ export function useAdStudio(
           ? override.model
           : getCopyProviderForModel(copyModel) === targetProvider
             ? copyModel
-            : getDefaultCopyModelForProvider(targetProvider)
+            : resolveProviderDefaultModel(targetProvider)
 
       if (targetProvider !== copyProvider) {
         setCopyProvider(targetProvider)
@@ -1087,13 +1210,52 @@ export function useAdStudio(
             `Copy generation failed (${res.status})`
           )
           const errorCode = sanitizeClientDiagnosticToken(data?.code)
+          const rawDiagnostics =
+            data?.diagnostics && typeof data.diagnostics === "object"
+              ? data.diagnostics
+              : null
+          const upstreamStatus =
+            typeof rawDiagnostics?.upstreamStatus === "number" &&
+            Number.isInteger(rawDiagnostics.upstreamStatus)
+              ? rawDiagnostics.upstreamStatus
+              : undefined
+          const providerErrorCode =
+            typeof rawDiagnostics?.providerErrorCode === "number" &&
+            Number.isFinite(rawDiagnostics.providerErrorCode)
+              ? rawDiagnostics.providerErrorCode
+              : sanitizeClientDiagnosticToken(rawDiagnostics?.providerErrorCode)
+          const providerReason =
+            typeof rawDiagnostics?.providerReason === "string"
+              ? sanitizeClientErrorMessage(rawDiagnostics.providerReason, "") ||
+                undefined
+              : undefined
+          const retryCount =
+            typeof rawDiagnostics?.retryCount === "number" &&
+            Number.isInteger(rawDiagnostics.retryCount) &&
+            rawDiagnostics.retryCount >= 0
+              ? rawDiagnostics.retryCount
+              : undefined
+          const retryAfterSeconds =
+            typeof rawDiagnostics?.retryAfterSeconds === "number" &&
+            Number.isFinite(rawDiagnostics.retryAfterSeconds) &&
+            rawDiagnostics.retryAfterSeconds >= 0
+              ? rawDiagnostics.retryAfterSeconds
+              : undefined
+          const modelId = sanitizeClientModelId(rawDiagnostics?.modelId)
+
           setCopyGenerationError(errMsg)
           setCopyGenerationErrorDetails({
             message: errMsg,
             ...(errorCode ? { code: errorCode } : {}),
             ...(requestId ? { requestId } : {}),
             ...(typeof res.status === "number" ? { status: res.status } : {}),
-            provider: targetProvider
+            provider: targetProvider,
+            ...(upstreamStatus !== undefined ? { upstreamStatus } : {}),
+            ...(providerErrorCode !== undefined ? { providerErrorCode } : {}),
+            ...(providerReason ? { providerReason } : {}),
+            ...(retryCount !== undefined ? { retryCount } : {}),
+            ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
+            ...(modelId ? { modelId } : {})
           })
           return false
         }
@@ -1181,6 +1343,7 @@ export function useAdStudio(
       config,
       copyModel,
       copyProvider,
+      resolveProviderDefaultModel,
       updateActiveVariation,
       validateStep1
     ]
@@ -1212,14 +1375,19 @@ export function useAdStudio(
       setCopyModel(prevModel =>
         getCopyProviderForModel(prevModel) === provider
           ? prevModel
-          : getDefaultCopyModelForProvider(provider)
+          : resolveProviderDefaultModel(provider)
       )
       setNavigationError(null)
       if (copyGenerationError || copyGenerationErrorDetails) {
         clearCopyErrorState()
       }
     },
-    [clearCopyErrorState, copyGenerationError, copyGenerationErrorDetails]
+    [
+      clearCopyErrorState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      resolveProviderDefaultModel
+    ]
   )
 
   const handleCopyModelChange = useCallback(

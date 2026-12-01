@@ -45,7 +45,17 @@ export const DEFAULT_EXPORT_QUALITY = 0.92
 export const DEFAULT_COMPOSITION_STYLING: AdCompositionStyling = {
   textPlacement: "bottom",
   productPlacement: "center",
+  productOffsetX: 0,
+  productOffsetY: 0,
   productScale: 1,
+  productOpacity: 1,
+  productLayer: "above-scrim",
+  productShadowEnabled: true,
+  productShadowIntensity: 0.35,
+  productShadowBlur: 28,
+  productShadowOffsetX: 0,
+  productShadowOffsetY: 14,
+  productTreatment: "none",
   fontScale: 1,
   spacing: "normal",
   primaryColor: "#000000",
@@ -58,6 +68,192 @@ export const DEFAULT_COMPOSITION_STYLING: AdCompositionStyling = {
   showLogo: true,
   showBadge: true,
   showDescription: true
+}
+
+export const PRODUCT_INTEGRATION_PRESET_KEYS = [
+  "centered",
+  "floating",
+  "right-side",
+  "large-hero",
+  "compact"
+] as const
+
+export type ProductIntegrationPresetKey =
+  (typeof PRODUCT_INTEGRATION_PRESET_KEYS)[number]
+
+export interface ProductIntegrationPresetDefinition {
+  id: ProductIntegrationPresetKey
+  label: string
+  description: string
+  patch: Partial<AdCompositionStyling>
+}
+
+export const RESET_PRODUCT_STYLING_PATCH: Partial<AdCompositionStyling> = {
+  productPlacement: "center",
+  productAlign: undefined,
+  productOffsetX: 0,
+  productOffsetY: 0,
+  productScale: 1,
+  productOpacity: 1,
+  productLayer: "above-scrim",
+  productShadowEnabled: true,
+  productShadowIntensity: 0.35,
+  productShadowBlur: 28,
+  productShadowOffsetX: 0,
+  productShadowOffsetY: 14,
+  productTreatment: "none"
+}
+
+export const PRODUCT_INTEGRATION_PRESETS: readonly ProductIntegrationPresetDefinition[] = [
+  {
+    id: "centered",
+    label: "Centered Product",
+    description: "Balanced studio framing centered in the safe creative space",
+    patch: {
+      productPlacement: "center",
+      productAlign: "center",
+      productOffsetX: 0,
+      productOffsetY: 0,
+      productScale: 1,
+      productOpacity: 1,
+      productLayer: "above-scrim",
+      productShadowEnabled: true,
+      productShadowIntensity: 0.35,
+      productShadowBlur: 28,
+      productShadowOffsetX: 0,
+      productShadowOffsetY: 14,
+      productTreatment: "none"
+    }
+  },
+  {
+    id: "floating",
+    label: "Floating Product",
+    description: "Elevated levitating cutout with soft ambient spotlight",
+    patch: {
+      productPlacement: "floating",
+      productAlign: "center",
+      productOffsetX: 0,
+      productOffsetY: 0,
+      productScale: 0.92,
+      productOpacity: 1,
+      productLayer: "above-scrim",
+      productShadowEnabled: true,
+      productShadowIntensity: 0.42,
+      productShadowBlur: 36,
+      productShadowOffsetX: 0,
+      productShadowOffsetY: 22,
+      productTreatment: "spotlight"
+    }
+  },
+  {
+    id: "right-side",
+    label: "Right-Side Product",
+    description: "Aligned right within the safe product zone for asymmetric balance",
+    patch: {
+      productPlacement: "right",
+      productAlign: "right",
+      productOffsetX: 0,
+      productOffsetY: 0,
+      productScale: 0.92,
+      productOpacity: 1,
+      productLayer: "above-scrim",
+      productShadowEnabled: true,
+      productShadowIntensity: 0.35,
+      productShadowBlur: 26,
+      productShadowOffsetX: -8,
+      productShadowOffsetY: 12,
+      productTreatment: "none"
+    }
+  },
+  {
+    id: "large-hero",
+    label: "Large Hero Product",
+    description: "Commanding showcase scale anchored by a studio pedestal shadow",
+    patch: {
+      productPlacement: "center",
+      productAlign: "center",
+      productOffsetX: 0,
+      productOffsetY: 0,
+      productScale: 1.2,
+      productOpacity: 1,
+      productLayer: "above-scrim",
+      productShadowEnabled: true,
+      productShadowIntensity: 0.45,
+      productShadowBlur: 38,
+      productShadowOffsetX: 0,
+      productShadowOffsetY: 18,
+      productTreatment: "pedestal-shadow"
+    }
+  },
+  {
+    id: "compact",
+    label: "Compact Product",
+    description: "Smaller low-profile framing preserving generous backdrop breathing room",
+    patch: {
+      productPlacement: "bottom",
+      productAlign: "center",
+      productOffsetX: 0,
+      productOffsetY: 0,
+      productScale: 0.68,
+      productOpacity: 1,
+      productLayer: "above-scrim",
+      productShadowEnabled: true,
+      productShadowIntensity: 0.28,
+      productShadowBlur: 18,
+      productShadowOffsetX: 0,
+      productShadowOffsetY: 8,
+      productTreatment: "none"
+    }
+  }
+] as const
+
+export function getProductIntegrationPresetPatch(
+  presetId: ProductIntegrationPresetKey
+): Partial<AdCompositionStyling> {
+  const found = PRODUCT_INTEGRATION_PRESETS.find(p => p.id === presetId)
+  return found ? { ...found.patch } : { ...RESET_PRODUCT_STYLING_PATCH }
+}
+
+export function findMatchingProductPreset(
+  styling: AdCompositionStyling
+): ProductIntegrationPresetKey | null {
+  for (const preset of PRODUCT_INTEGRATION_PRESETS) {
+    const p = preset.patch
+    if (
+      styling.productPlacement === p.productPlacement &&
+      (styling.productAlign ?? "center") === (p.productAlign ?? "center") &&
+      (styling.productOffsetX ?? 0) === (p.productOffsetX ?? 0) &&
+      (styling.productOffsetY ?? 0) === (p.productOffsetY ?? 0) &&
+      Math.abs((styling.productScale ?? 1) - (p.productScale ?? 1)) < 0.01 &&
+      (styling.productTreatment ?? "none") === (p.productTreatment ?? "none") &&
+      (styling.productLayer ?? "above-scrim") === (p.productLayer ?? "above-scrim")
+    ) {
+      return preset.id
+    }
+  }
+  return null
+}
+
+export function getProductIntegrationHint(
+  productImage: Pick<AdStudioAsset, "dataUrl" | "hasAlpha"> | null | undefined,
+  styling: AdCompositionStyling
+): string | null {
+  if (!productImage?.dataUrl || styling.showProduct === false) {
+    return null
+  }
+  if (
+    styling.productLayer === "below-scrim" &&
+    (styling.overlayOpacity ?? 0.78) >= 0.7
+  ) {
+    return "Product is layered behind a high-opacity scrim overlay. Reduce overlay opacity or switch layering to Above Scrim for sharper contrast."
+  }
+  if (
+    productImage.hasAlpha === false &&
+    (styling.productTreatment ?? "none") === "none"
+  ) {
+    return "Opaque image detected (no transparency channel). Try Studio Card framing or Ambient Spotlight for cleaner integration with your background."
+  }
+  return null
 }
 
 const HEX_COLOR_REGEX = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
@@ -357,6 +553,8 @@ export function buildPresetStyling(
         textAlign: "center",
         productPlacement: "floating",
         productScale: 0.9,
+        productTreatment: "spotlight",
+        productShadowIntensity: 0.32,
         fontScale: 0.95,
         spacing: "relaxed",
         primaryColor: "#0F172A",
@@ -379,6 +577,8 @@ export function buildPresetStyling(
         textAlign: "left",
         productPlacement: "bottom",
         productScale: 1.05,
+        productTreatment: "pedestal-shadow",
+        productShadowIntensity: 0.45,
         fontScale: 1.08,
         spacing: "compact",
         primaryColor: "#000000",

@@ -8,15 +8,32 @@ import {
   SupportedGeminiModel
 } from "@/types/adcraft"
 
+export interface AdCopyErrorDiagnostics {
+  upstreamStatus?: number
+  providerErrorCode?: number | string
+  providerReason?: string
+  retryCount?: number
+  retryAfterSeconds?: number
+}
+
 export class AdCopyGenerationError extends Error {
   status: number
   code: string
+  diagnostics?: AdCopyErrorDiagnostics
 
-  constructor(message: string, status = 500, code = "GENERATION_FAILED") {
+  constructor(
+    message: string,
+    status = 500,
+    code = "GENERATION_FAILED",
+    diagnostics?: AdCopyErrorDiagnostics
+  ) {
     super(message)
     this.name = "AdCopyGenerationError"
     this.status = status
     this.code = code
+    if (diagnostics && Object.keys(diagnostics).length > 0) {
+      this.diagnostics = diagnostics
+    }
   }
 }
 

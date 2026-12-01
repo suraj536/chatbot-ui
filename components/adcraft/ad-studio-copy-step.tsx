@@ -154,6 +154,10 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     const errorCode = copyGenerationErrorDetails?.code
     const requestId = copyGenerationErrorDetails?.requestId
     const failedProvider = copyGenerationErrorDetails?.provider ?? activeProvider
+    const upstreamStatus = copyGenerationErrorDetails?.upstreamStatus
+    const providerErrorCode = copyGenerationErrorDetails?.providerErrorCode
+    const providerReason = copyGenerationErrorDetails?.providerReason
+    const retryCount = copyGenerationErrorDetails?.retryCount
     const displayMessage =
       errorCode === "UPSTREAM_SERVICE_UNAVAILABLE" &&
       copyGenerationError ===
@@ -163,6 +167,13 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     const diagnosticParts = [
       `Provider: ${getCopyProviderDisplayName(failedProvider)}`,
       errorCode ? `Error: ${errorCode}` : null,
+      typeof upstreamStatus === "number" ? `Upstream HTTP: ${upstreamStatus}` : null,
+      providerErrorCode !== undefined && providerErrorCode !== null
+        ? `Provider Code: ${providerErrorCode}`
+        : null,
+      typeof retryCount === "number" && retryCount > 0
+        ? `Retries: ${retryCount}`
+        : null,
       requestId ? `Request ID: ${requestId}` : null
     ].filter(Boolean)
 
@@ -179,6 +190,11 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             {diagnosticParts.length > 0 && (
               <p className="text-muted-foreground mt-1.5 font-mono text-[11px]">
                 {diagnosticParts.join(". ")}
+              </p>
+            )}
+            {providerReason && (
+              <p className="text-muted-foreground/90 mt-1 text-[11px]">
+                Details: {providerReason}
               </p>
             )}
           </div>

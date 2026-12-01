@@ -8,20 +8,29 @@ import {
   AdVariation,
   AdVariationPresetKey,
   CopyProvider,
-  GeneratedAdCopy
+  GeneratedAdCopy,
+  ProductHorizontalAlign,
+  ProductLayerOrder,
+  ProductTreatment
 } from "@/types/adcraft"
 import {
   AdExportFormat,
   AdStudioAsset,
   AdStudioConfig,
+  ALLOWED_IMAGE_TYPES,
   BatchExportSummary,
   EditableAdCopy,
   GeneratedBackgroundItem,
   LastExportResult
 } from "@/lib/adcraft/use-ad-studio"
 import {
+  PRODUCT_INTEGRATION_PRESETS,
+  RESET_PRODUCT_STYLING_PATCH,
   deriveReadableCtaTextColor,
-  getCompositionContrastWarning
+  findMatchingProductPreset,
+  getCompositionContrastWarning,
+  getProductIntegrationHint,
+  getProductIntegrationPresetPatch
 } from "@/lib/adcraft/composition-helpers"
 import { AdCanvasPreview } from "./ad-canvas-preview"
 import { AdVariationManager } from "./ad-variation-manager"
@@ -41,13 +50,17 @@ import {
   IconArrowLeft,
   IconCheck,
   IconDownload,
+  IconInfoCircle,
   IconLayout,
   IconLoader2,
   IconPalette,
   IconPhoto,
   IconRefresh,
   IconRestore,
-  IconTypography
+  IconSparkles,
+  IconTrash,
+  IconTypography,
+  IconUpload
 } from "@tabler/icons-react"
 import { cn } from "@/lib/utils"
 
@@ -86,7 +99,9 @@ export interface AdStudioComposeStepProps {
     value: AdCompositionStyling[K]
   ) => void
   onStylePatch: (patch: Partial<AdCompositionStyling>) => void
+  productImageError?: string | null
   onProductImageSelect?: (file: File) => Promise<boolean>
+  onProductImageRemove?: () => void
   onRestoreCopyFromGenerated: () => void
   onResetCompositionStyling: () => void
   onExportFormatChange: (format: AdExportFormat) => void
@@ -146,6 +161,24 @@ const PRESET_ACCENT_SWATCHES = [
   "#111827"
 ]
 
+const PRODUCT_SELECT_CLASS =
+  "border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 w-full rounded-md border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
+
+const CHECKERBOARD_THUMB_STYLE: React.CSSProperties = {
+  backgroundImage:
+    "linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%), linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%)",
+  backgroundPosition: "0 0, 6px 6px",
+  backgroundSize: "12px 12px"
+}
+
+function formatAssetBytes(bytes: number | null | undefined): string {
+  if (!bytes) return "0 B"
+  if (bytes < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bytes / 1024))} KB`
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   config,
   generatedCopy,
@@ -178,7 +211,9 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   onEditableBadgeTextChange,
   onStyleChange,
   onStylePatch,
+  productImageError = null,
   onProductImageSelect,
+  onProductImageRemove,
   onRestoreCopyFromGenerated,
   onResetCompositionStyling,
   onExportFormatChange,
@@ -207,6 +242,23 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   ).slice(0, 8)
 
   const currentProductScale = compositionStyling.productScale ?? 1
+  const currentProductOffsetX = compositionStyling.productOffsetX ?? 0
+  const currentProductOffsetY = compositionStyling.productOffsetY ?? 0
+  const currentProductOpacity = compositionStyling.productOpacity ?? 1
+  const currentProductLayer: ProductLayerOrder =
+    compositionStyling.productLayer ?? "above-scrim"
+  const currentProductTreatment: ProductTreatment =
+    compositionStyling.productTreatment ?? "none"
+  const isProductShadowEnabled = compositionStyling.productShadowEnabled !== false
+  const currentShadowIntensity = compositionStyling.productShadowIntensity ?? 0.35
+  const currentShadowBlur = compositionStyling.productShadowBlur ?? 28
+  const currentShadowOffsetX = compositionStyling.productShadowOffsetX ?? 0
+  const currentShadowOffsetY = compositionStyling.productShadowOffsetY ?? 14
+  const matchedProductPreset = findMatchingProductPreset(compositionStyling)
+  const productIntegrationHint = getProductIntegrationHint(
+    productImage,
+    compositionStyling
+  )
   const currentFontScale = compositionStyling.fontScale ?? 1
   const currentOverlayOpacity = compositionStyling.overlayOpacity
   const showDescription = compositionStyling.showDescription !== false
@@ -646,43 +698,191 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             </fieldset>
           </div>
 
-          {/* Product Placement & Scale */}
-          <div className="space-y-3 rounded-lg border p-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <IconPhoto className="text-muted-foreground size-4" />
-                <span className="text-xs font-semibold">Product Image Framing</span>
-              </div>
-              <div className="flex items-center gap-3">
-                {productImage.dataUrl && (
-                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
-                    <input
-                      type="checkbox"
-                      checked={showProduct}
-                      onChange={e =>
-                        onStyleChange("showProduct", e.target.checked)
-                      }
-                      className="size-3.5 rounded"
-                    />
-                    Show Product
-                  </label>
-                )}
-                {logoImage.dataUrl && (
-                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
-                    <input
-                      type="checkbox"
-                      checked={showLogo}
-                      onChange={e => onStyleChange("showLogo", e.target.checked)}
-                      className="size-3.5 rounded"
-                    />
-                    Show Logo
-                  </label>
-                )}
-              </div>
+          {/* Optional Brand Logo Visibility */}
+          {logoImage.dataUrl && (
+            <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3.5 py-2.5">
+              <span className="text-xs font-semibold">Brand Logo Visibility</span>
+              <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                <input
+                  type="checkbox"
+                  checked={showLogo}
+                  onChange={e => onStyleChange("showLogo", e.target.checked)}
+                  className="size-3.5 rounded"
+                />
+                Show Logo
+              </label>
             </div>
+          )}
+        </CardContent>
+      </Card>
 
-            {productImage.dataUrl ? (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+      {/* 2b. Product Image Integration & Styling */}
+      <Card data-testid="product-integration-card">
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <IconPhoto className="text-primary size-4" />
+              <CardTitle className="text-base font-semibold">
+                Product Image Integration & Styling
+              </CardTitle>
+            </div>
+            {productImage.dataUrl && (
+              <div className="flex items-center gap-3">
+                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={showProduct}
+                    onChange={e =>
+                      onStyleChange("showProduct", e.target.checked)
+                    }
+                    className="size-3.5 rounded"
+                  />
+                  Show Product
+                </label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onStylePatch(RESET_PRODUCT_STYLING_PATCH)}
+                  className="h-7 gap-1 text-xs"
+                >
+                  <IconRefresh className="size-3.5" />
+                  Reset Product
+                </Button>
+              </div>
+            )}
+          </div>
+          <CardDescription className="text-xs">
+            Position, scale, layer, and integrate your product cutout cleanly inside {formatMeta.label} safe margins without touching copy or regenerating backgrounds.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {onProductImageSelect && (
+            <input
+              ref={productUploadRef}
+              type="file"
+              accept={ALLOWED_IMAGE_TYPES.join(",")}
+              aria-label="Product image upload input"
+              className="hidden"
+              onChange={e => {
+                if (e.target.files?.[0]) {
+                  onProductImageSelect(e.target.files[0])
+                  e.target.value = ""
+                }
+              }}
+            />
+          )}
+
+          {productImageError && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-2.5 text-xs"
+            >
+              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <span>{productImageError}</span>
+            </div>
+          )}
+
+          {productImage.dataUrl ? (
+            <>
+              {/* Current Product Asset Bar (Preview, Dimensions, Replace, Remove) */}
+              <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div
+                    data-testid="compose-product-preview-thumb"
+                    style={CHECKERBOARD_THUMB_STYLE}
+                    className="bg-background relative size-12 shrink-0 overflow-hidden rounded-md border"
+                  >
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={productImage.dataUrl}
+                      alt="Selected product asset"
+                      className="size-full object-contain"
+                    />
+                  </div>
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="truncate text-xs font-semibold">
+                      {productImage.name || "Product Image"}
+                    </p>
+                    <p className="text-muted-foreground text-[11px]">
+                      {formatAssetBytes(productImage.size)}
+                      {productImage.width && productImage.height
+                        ? ` • ${productImage.width} × ${productImage.height} px`
+                        : ""}
+                    </p>
+                    {typeof productImage.hasAlpha === "boolean" && (
+                      <Badge
+                        variant="outline"
+                        className="h-4 px-1.5 text-[10px] font-normal"
+                      >
+                        {productImage.hasAlpha
+                          ? "Transparent Cutout"
+                          : "Opaque Photo"}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {onProductImageSelect && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => productUploadRef.current?.click()}
+                      className="h-7 gap-1 text-[11px]"
+                    >
+                      <IconUpload className="size-3" />
+                      Replace Image
+                    </Button>
+                  )}
+                  {onProductImageRemove && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={onProductImageRemove}
+                      className="text-destructive hover:bg-destructive/10 h-7 gap-1 text-[11px]"
+                    >
+                      <IconTrash className="size-3" />
+                      Remove Image
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Product Integration Presets */}
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <IconSparkles className="text-primary size-3.5" />
+                  <span className="text-xs font-semibold">
+                    Product Integration Presets
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {PRODUCT_INTEGRATION_PRESETS.map(preset => {
+                    const isSelected = matchedProductPreset === preset.id
+                    return (
+                      <Button
+                        key={preset.id}
+                        type="button"
+                        size="sm"
+                        variant={isSelected ? "default" : "outline"}
+                        disabled={!showProduct}
+                        title={preset.description}
+                        onClick={() =>
+                          onStylePatch(getProductIntegrationPresetPatch(preset.id))
+                        }
+                        className="h-7 px-2.5 text-[11px]"
+                      >
+                        {preset.label}
+                      </Button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              {/* Positioning, Alignment & Scale */}
+              <div className="grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-2">
                 <fieldset className="space-y-1.5">
                   <legend className="text-muted-foreground text-[11px] font-medium">
                     Product Position
@@ -698,7 +898,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             "cursor-pointer rounded border px-2 py-1 text-[11px] font-medium transition-colors",
                             selected
                               ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                            !showProduct && "pointer-events-none opacity-50"
                           )}
                         >
                           <input
@@ -706,6 +907,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             name="compose-product-placement"
                             value={opt.id}
                             checked={selected}
+                            disabled={!showProduct}
                             onChange={() =>
                               onStyleChange("productPlacement", opt.id)
                             }
@@ -719,6 +921,34 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 </fieldset>
 
                 <div className="space-y-1.5">
+                  <Label
+                    htmlFor="compose-productAlign"
+                    className="text-muted-foreground text-[11px] font-medium"
+                  >
+                    Product Horizontal Alignment
+                  </Label>
+                  <select
+                    id="compose-productAlign"
+                    value={compositionStyling.productAlign ?? "auto"}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange(
+                        "productAlign",
+                        e.target.value === "auto"
+                          ? undefined
+                          : (e.target.value as ProductHorizontalAlign)
+                      )
+                    }
+                    className={PRODUCT_SELECT_CLASS}
+                  >
+                    <option value="auto">Auto (Placement Default)</option>
+                    <option value="left">Left</option>
+                    <option value="center">Center</option>
+                    <option value="right">Right</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5 sm:col-span-2">
                   <div className="flex items-center justify-between">
                     <Label
                       htmlFor="compose-productScale"
@@ -733,51 +963,331 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   <input
                     id="compose-productScale"
                     type="range"
-                    min={0.55}
-                    max={1.2}
+                    min={0.5}
+                    max={1.25}
                     step={0.05}
                     value={currentProductScale}
                     disabled={!showProduct}
                     onChange={e =>
                       onStyleChange("productScale", Number(e.target.value))
                     }
-                    className="w-full accent-primary"
+                    className="accent-primary w-full"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label
+                      htmlFor="compose-productOffsetX"
+                      className="text-muted-foreground text-[11px] font-medium"
+                    >
+                      Horizontal Position
+                    </Label>
+                    <span className="font-mono text-[11px] font-medium">
+                      {currentProductOffsetX > 0
+                        ? `+${currentProductOffsetX}%`
+                        : `${currentProductOffsetX}%`}
+                    </span>
+                  </div>
+                  <input
+                    id="compose-productOffsetX"
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={currentProductOffsetX}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange("productOffsetX", Number(e.target.value))
+                    }
+                    className="accent-primary w-full"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label
+                      htmlFor="compose-productOffsetY"
+                      className="text-muted-foreground text-[11px] font-medium"
+                    >
+                      Vertical Position
+                    </Label>
+                    <span className="font-mono text-[11px] font-medium">
+                      {currentProductOffsetY > 0
+                        ? `+${currentProductOffsetY}%`
+                        : `${currentProductOffsetY}%`}
+                    </span>
+                  </div>
+                  <input
+                    id="compose-productOffsetY"
+                    type="range"
+                    min={-100}
+                    max={100}
+                    step={5}
+                    value={currentProductOffsetY}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange("productOffsetY", Number(e.target.value))
+                    }
+                    className="accent-primary w-full"
                   />
                 </div>
               </div>
-            ) : (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <p className="text-muted-foreground text-[11px]">
-                  No product cutout uploaded in Step 1. You can compose without one or upload an isolated product photo now.
-                </p>
-                {onProductImageSelect && (
-                  <>
-                    <input
-                      ref={productUploadRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      className="hidden"
-                      onChange={e => {
-                        if (e.target.files?.[0]) {
-                          onProductImageSelect(e.target.files[0])
-                          e.target.value = ""
-                        }
-                      }}
-                    />
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => productUploadRef.current?.click()}
-                      className="h-7 text-[11px]"
+
+              {/* Visual Separation, Layering & Opacity */}
+              <div className="grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-3">
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="compose-productTreatment"
+                    className="text-muted-foreground text-[11px] font-medium"
+                  >
+                    Background Separation
+                  </Label>
+                  <select
+                    id="compose-productTreatment"
+                    value={currentProductTreatment}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange(
+                        "productTreatment",
+                        e.target.value as ProductTreatment
+                      )
+                    }
+                    className={PRODUCT_SELECT_CLASS}
+                  >
+                    <option value="none">None (Clean Cutout)</option>
+                    <option value="spotlight">Ambient Spotlight</option>
+                    <option value="pedestal-shadow">Pedestal Shadow</option>
+                    <option value="framed-card">Studio Card</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <Label
+                    htmlFor="compose-productLayer"
+                    className="text-muted-foreground text-[11px] font-medium"
+                  >
+                    Product Layering
+                  </Label>
+                  <select
+                    id="compose-productLayer"
+                    value={currentProductLayer}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange(
+                        "productLayer",
+                        e.target.value as ProductLayerOrder
+                      )
+                    }
+                    className={PRODUCT_SELECT_CLASS}
+                  >
+                    <option value="above-scrim">Above Scrim (Crisp)</option>
+                    <option value="below-scrim">Behind Scrim (Blended)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <Label
+                      htmlFor="compose-productOpacity"
+                      className="text-muted-foreground text-[11px] font-medium"
                     >
-                      Upload Product Cutout
-                    </Button>
-                  </>
+                      Product Opacity
+                    </Label>
+                    <span className="font-mono text-[11px] font-medium">
+                      {Math.round(currentProductOpacity * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="compose-productOpacity"
+                    type="range"
+                    min={0.2}
+                    max={1}
+                    step={0.05}
+                    value={currentProductOpacity}
+                    disabled={!showProduct}
+                    onChange={e =>
+                      onStyleChange("productOpacity", Number(e.target.value))
+                    }
+                    className="accent-primary w-full"
+                  />
+                </div>
+              </div>
+
+              {/* Shadow Styling Controls */}
+              <div className="space-y-3 rounded-lg border p-3.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-semibold">
+                    Product Shadow Styling
+                  </span>
+                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={isProductShadowEnabled}
+                      disabled={!showProduct}
+                      onChange={e =>
+                        onStyleChange("productShadowEnabled", e.target.checked)
+                      }
+                      className="size-3.5 rounded"
+                    />
+                    Enable Drop Shadow
+                  </label>
+                </div>
+
+                {isProductShadowEnabled && (
+                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label
+                          htmlFor="compose-shadowIntensity"
+                          className="text-muted-foreground text-[11px] font-medium"
+                        >
+                          Shadow Intensity
+                        </Label>
+                        <span className="font-mono text-[11px]">
+                          {Math.round(currentShadowIntensity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        id="compose-shadowIntensity"
+                        type="range"
+                        min={0}
+                        max={0.85}
+                        step={0.05}
+                        value={currentShadowIntensity}
+                        disabled={!showProduct}
+                        onChange={e =>
+                          onStyleChange(
+                            "productShadowIntensity",
+                            Number(e.target.value)
+                          )
+                        }
+                        className="accent-primary w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label
+                          htmlFor="compose-shadowBlur"
+                          className="text-muted-foreground text-[11px] font-medium"
+                        >
+                          Shadow Blur
+                        </Label>
+                        <span className="font-mono text-[11px]">
+                          {currentShadowBlur}px
+                        </span>
+                      </div>
+                      <input
+                        id="compose-shadowBlur"
+                        type="range"
+                        min={0}
+                        max={64}
+                        step={2}
+                        value={currentShadowBlur}
+                        disabled={!showProduct}
+                        onChange={e =>
+                          onStyleChange(
+                            "productShadowBlur",
+                            Number(e.target.value)
+                          )
+                        }
+                        className="accent-primary w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label
+                          htmlFor="compose-shadowOffsetX"
+                          className="text-muted-foreground text-[11px] font-medium"
+                        >
+                          Shadow Offset X
+                        </Label>
+                        <span className="font-mono text-[11px]">
+                          {currentShadowOffsetX}px
+                        </span>
+                      </div>
+                      <input
+                        id="compose-shadowOffsetX"
+                        type="range"
+                        min={-30}
+                        max={30}
+                        step={2}
+                        value={currentShadowOffsetX}
+                        disabled={!showProduct}
+                        onChange={e =>
+                          onStyleChange(
+                            "productShadowOffsetX",
+                            Number(e.target.value)
+                          )
+                        }
+                        className="accent-primary w-full"
+                      />
+                    </div>
+
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between">
+                        <Label
+                          htmlFor="compose-shadowOffsetY"
+                          className="text-muted-foreground text-[11px] font-medium"
+                        >
+                          Shadow Offset Y
+                        </Label>
+                        <span className="font-mono text-[11px]">
+                          {currentShadowOffsetY}px
+                        </span>
+                      </div>
+                      <input
+                        id="compose-shadowOffsetY"
+                        type="range"
+                        min={-10}
+                        max={50}
+                        step={2}
+                        value={currentShadowOffsetY}
+                        disabled={!showProduct}
+                        onChange={e =>
+                          onStyleChange(
+                            "productShadowOffsetY",
+                            Number(e.target.value)
+                          )
+                        }
+                        className="accent-primary w-full"
+                      />
+                    </div>
+                  </div>
                 )}
               </div>
-            )}
-          </div>
+
+              {productIntegrationHint && (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 p-2.5 text-xs text-blue-700 dark:text-blue-300"
+                >
+                  <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
+                  <span>{productIntegrationHint}</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3.5 text-xs">
+              <p className="text-muted-foreground text-[11px]">
+                No product cutout uploaded yet. Upload a transparent PNG, WebP, or isolated product photo (min 32×32 px, max 10MB) to configure positioning and studio shadows.
+              </p>
+              {onProductImageSelect && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => productUploadRef.current?.click()}
+                  className="h-7 gap-1 text-[11px]"
+                >
+                  <IconUpload className="size-3" />
+                  Upload Product Cutout
+                </Button>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
 
