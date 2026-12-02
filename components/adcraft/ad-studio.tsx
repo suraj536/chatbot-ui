@@ -17,7 +17,11 @@ import {
   SupportedCopyModel,
   SupportedGeminiModel
 } from "@/types/adcraft"
-import { useAdStudio } from "@/lib/adcraft/use-ad-studio"
+import {
+  useAdStudio,
+  validateConfigStep1,
+  validateConfigStep3
+} from "@/lib/adcraft/use-ad-studio"
 import { AdStudioConfigStep } from "./ad-studio-config-step"
 import { AdStudioCopyStep } from "./ad-studio-copy-step"
 import { AdStudioVisualStep } from "./ad-studio-visual-step"
@@ -166,9 +170,67 @@ export const AdStudio: FC<AdStudioProps> = ({
 
   const studioScrollRef = useRef<HTMLDivElement | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const navigationAlertRef = useRef<HTMLDivElement | null>(null)
   const previousStepRef = useRef<number>(currentStep)
-  const [stepAnnouncement, setStepAnnouncement] = useState<string>("")
+  const prevValidationAnnouncementSeqRef = useRef<number>(0)
+  const [stepAnnouncement, setStepAnnouncement] = useState<{
+    text: string
+    seq: number
+  }>({ text: "", seq: 0 })
+  const [step1ValidationAttempt, setStep1ValidationAttempt] =
+    useState<number>(0)
+  const [step3ValidationAttempt, setStep3ValidationAttempt] =
+    useState<number>(0)
+  const [validationAnnouncementSeq, setValidationAnnouncementSeq] =
+    useState<number>(0)
   const stepSectionIdPrefix = useId()
+
+  const handleStep1Continue = useCallback(() => {
+    const moved = handleNextStep()
+    if (!moved) {
+      setStep1ValidationAttempt(prev => prev + 1)
+      setValidationAnnouncementSeq(prev => prev + 1)
+    }
+    return moved
+  }, [handleNextStep])
+
+  const handleStep3Continue = useCallback(() => {
+    const moved = handleNextStep()
+    if (!moved) {
+      setStep3ValidationAttempt(prev => prev + 1)
+      setValidationAnnouncementSeq(prev => prev + 1)
+    }
+    return moved
+  }, [handleNextStep])
+
+  const handleStep3GenerateVisual = useCallback(async () => {
+    const preValidation = validateConfigStep3({
+      backgroundPrompt: editableCopy.backgroundPrompt,
+      visualProvider,
+      visualModel,
+      negativePrompt,
+      visualSeed
+    })
+    if (!isGeneratingVisual && !preValidation.valid) {
+      clearNavigationError()
+    }
+    const ok = await handleGenerateVisual(workspaceId)
+    if (!ok && !preValidation.valid) {
+      setStep3ValidationAttempt(prev => prev + 1)
+      setValidationAnnouncementSeq(prev => prev + 1)
+    }
+    return ok
+  }, [
+    clearNavigationError,
+    editableCopy.backgroundPrompt,
+    handleGenerateVisual,
+    isGeneratingVisual,
+    negativePrompt,
+    visualModel,
+    visualProvider,
+    visualSeed,
+    workspaceId
+  ])
 
   const currentFormat = AD_FORMATS[config.format]
   const isLandscape = config.format === "landscape"
@@ -250,12 +312,66 @@ export const AdStudio: FC<AdStudioProps> = ({
       return
     }
     previousStepRef.current = currentStep
+    setStep1ValidationAttempt(0)
+    setStep3ValidationAttempt(0)
 
-    setStepAnnouncement(
-      `Step ${activeStepNumber} of ${totalSteps}: ${activeStepTitle}`
-    )
+    setStepAnnouncement(prev => ({
+      text: `Step ${activeStepNumber} of ${totalSteps}: ${activeStepTitle}`,
+      seq: prev.seq + 1
+    }))
     stepHeadingRef.current?.focus()
   }, [currentStep, activeStepNumber, activeStepTitle, totalSteps])
+
+  useEffect(() => {
+    if (
+      validationAnnouncementSeq <= 0 ||
+      validationAnnouncementSeq === prevValidationAnnouncementSeqRef.current
+    ) {
+      return
+    }
+    prevValidationAnnouncementSeqRef.current = validationAnnouncementSeq
+
+    const hasStep3FieldErrors =
+      currentStep === 3 && Object.keys(visualFieldErrors).length > 0
+
+    const errorMessage =
+      currentStep === 3
+        ? hasStep3FieldErrors
+          ? visualGenerationError
+          : navigationError || visualGenerationError
+        : navigationError || (currentStep === 2 ? copyGenerationError : null)
+
+    if (errorMessage) {
+      setStepAnnouncement(prev => ({
+        text: `Step ${currentStep} validation error: ${errorMessage}`,
+        seq: prev.seq + 1
+      }))
+    }
+
+    if (
+      currentStep === 1 &&
+      showNavigationAlert &&
+      validateConfigStep1(config).valid
+    ) {
+      navigationAlertRef.current?.focus()
+    } else if (
+      currentStep === 3 &&
+      !hasStep3FieldErrors &&
+      showNavigationAlert &&
+      navigationError !== visualGenerationError
+    ) {
+      navigationAlertRef.current?.focus()
+    }
+  }, [
+    config,
+    copyGenerationError,
+    currentStep,
+    navigationError,
+    showNavigationAlert,
+    validationAnnouncementSeq,
+    visualFieldErrors,
+    visualGenerationError
+  ])
 
   return (
     <div
@@ -330,7 +446,15 @@ export const AdStudio: FC<AdStudioProps> = ({
                 aria-current={isCurrent ? "step" : undefined}
                 onClick={() => {
                   if (isNavigable) {
-                    goToStep(step.number)
+                    const moved = goToStep(step.number)
+                    if (!moved) {
+                      if (currentStep === 1) {
+                        setStep1ValidationAttempt(prev => prev + 1)
+                      } else if (currentStep === 3) {
+                        setStep3ValidationAttempt(prev => prev + 1)
+                      }
+                      setValidationAnnouncementSeq(prev => prev + 1)
+                    }
                   }
                 }}
                 className={cn(
@@ -386,13 +510,17 @@ export const AdStudio: FC<AdStudioProps> = ({
         data-testid="ad-studio-step-announcement"
         className="sr-only"
       >
-        {stepAnnouncement}
+        {stepAnnouncement.text ? (
+          <span key={stepAnnouncement.seq}>{stepAnnouncement.text}</span>
+        ) : null}
       </div>
 
       {showNavigationAlert && (
         <div
+          ref={navigationAlertRef}
           role="alert"
-          className="border-destructive/40 bg-destructive/10 text-destructive mb-6 flex items-start justify-between gap-3 rounded-lg border p-3.5 text-xs"
+          tabIndex={-1}
+          className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring mb-6 flex items-start justify-between gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           <div className="flex items-start gap-2.5">
             <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
@@ -437,12 +565,13 @@ export const AdStudio: FC<AdStudioProps> = ({
               productImage={productImage}
               logoImage={logoImage}
               validationErrors={validationErrors}
+              validationAttemptCount={step1ValidationAttempt}
               onConfigChange={handleConfigChange}
               onProductImageSelect={handleProductImageSelect}
               onProductImageRemove={handleProductImageRemove}
               onLogoImageSelect={handleLogoImageSelect}
               onLogoImageRemove={handleLogoImageRemove}
-              onContinue={handleNextStep}
+              onContinue={handleStep1Continue}
             />
           )}
 
@@ -484,6 +613,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               isGeneratingVisual={isGeneratingVisual}
               visualGenerationError={visualGenerationError}
               visualFieldErrors={visualFieldErrors}
+              validationAttemptCount={step3ValidationAttempt}
               isVisualPromptStale={isVisualPromptStale}
               isVisualFormatStale={isVisualFormatStale}
               isVisualStale={isVisualStale}
@@ -493,12 +623,12 @@ export const AdStudio: FC<AdStudioProps> = ({
               onVisualModelChange={handleVisualModelChange}
               onNegativePromptChange={handleNegativePromptChange}
               onVisualSeedChange={handleVisualSeedChange}
-              onGenerateVisual={() => handleGenerateVisual(workspaceId)}
+              onGenerateVisual={handleStep3GenerateVisual}
               onSelectBackground={handleSelectBackground}
               onRevertPromptToSelected={handleRevertPromptToSelected}
               onAcknowledgeStaleVisual={handleAcknowledgeStaleVisual}
               onPrevStep={handlePrevStep}
-              onNextStep={handleNextStep}
+              onNextStep={handleStep3Continue}
             />
           )}
 

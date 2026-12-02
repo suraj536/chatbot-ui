@@ -1,6 +1,6 @@
 "use client"
 
-import React, { FC, useRef, useState } from "react"
+import React, { FC, useCallback, useEffect, useRef, useState } from "react"
 import {
   AD_FORMATS,
   AD_PLATFORMS,
@@ -45,12 +45,110 @@ export interface AdStudioConfigStepProps {
   productImage: AdStudioAsset
   logoImage: AdStudioAsset
   validationErrors: Record<string, string>
+  validationAttemptCount?: number
   onConfigChange: (field: keyof AdStudioConfig, value: any) => void
   onProductImageSelect: (file: File) => Promise<boolean>
   onProductImageRemove: () => void
   onLogoImageSelect: (file: File) => Promise<boolean>
   onLogoImageRemove: () => void
   onContinue: () => void
+}
+
+interface Step1ValidationTarget {
+  key: keyof AdStudioConfig
+  elementId: string
+  inCommercialPanel: boolean
+}
+
+const STEP1_DOM_FIELD_ORDER: readonly Step1ValidationTarget[] = [
+  { key: "productName", elementId: "productName", inCommercialPanel: false },
+  {
+    key: "productDescription",
+    elementId: "productDescription",
+    inCommercialPanel: false
+  },
+  { key: "brandName", elementId: "brandName", inCommercialPanel: true },
+  { key: "callToAction", elementId: "callToAction", inCommercialPanel: true },
+  { key: "price", elementId: "price", inCommercialPanel: true },
+  { key: "offer", elementId: "offer", inCommercialPanel: true },
+  { key: "targetAudience", elementId: "targetAudience", inCommercialPanel: true },
+  {
+    key: "campaignObjective",
+    elementId: "campaignObjective",
+    inCommercialPanel: true
+  },
+  {
+    key: "productFeatures",
+    elementId: "featureInput",
+    inCommercialPanel: true
+  }
+]
+
+const COMMERCIAL_TEXT_FIELDS: ReadonlyArray<{
+  key:
+    | "brandName"
+    | "callToAction"
+    | "price"
+    | "offer"
+    | "targetAudience"
+    | "campaignObjective"
+  id: string
+  label: string
+  placeholder: string
+  maxLength: number
+}> = [
+  {
+    key: "brandName",
+    id: "brandName",
+    label: "Brand Name",
+    placeholder: "e.g., Lumina Audio",
+    maxLength: 100
+  },
+  {
+    key: "callToAction",
+    id: "callToAction",
+    label: "Call to Action (CTA)",
+    placeholder: "e.g., Shop Now, Claim 20% Off",
+    maxLength: 60
+  },
+  {
+    key: "price",
+    id: "price",
+    label: "Price Display",
+    placeholder: "e.g., $199 or ₹4,999",
+    maxLength: 50
+  },
+  {
+    key: "offer",
+    id: "offer",
+    label: "Promotional Offer",
+    placeholder: "e.g., 20% OFF Limited Time",
+    maxLength: 100
+  },
+  {
+    key: "targetAudience",
+    id: "targetAudience",
+    label: "Target Audience",
+    placeholder: "e.g., Remote professionals and audiophiles",
+    maxLength: 300
+  },
+  {
+    key: "campaignObjective",
+    id: "campaignObjective",
+    label: "Campaign Objective",
+    placeholder: "e.g., Product launch awareness",
+    maxLength: 80
+  }
+]
+
+function isFocusableElement(
+  el: HTMLElement | null
+): el is HTMLElement {
+  if (!el || el.hidden || el.getAttribute("aria-hidden") === "true") {
+    return false
+  }
+  const maybeDisableable = el as HTMLInputElement
+  return !maybeDisableable.disabled
 }
 
 function formatFileSize(bytes: number | null): string {
@@ -73,6 +171,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   productImage,
   logoImage,
   validationErrors,
+  validationAttemptCount = 0,
   onConfigChange,
   onProductImageSelect,
   onProductImageRemove,
@@ -87,6 +186,72 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
   const productFileInputRef = useRef<HTMLInputElement>(null)
   const logoFileInputRef = useRef<HTMLInputElement>(null)
+  const commercialPanelRef = useRef<HTMLDivElement>(null)
+  const lastHandledAttemptRef = useRef<number>(0)
+  const pendingFocusTargetRef = useRef<Step1ValidationTarget | null>(null)
+
+  const focusStep1Target = useCallback((target: Step1ValidationTarget) => {
+    const primaryEl = document.getElementById(target.elementId)
+    if (isFocusableElement(primaryEl)) {
+      primaryEl.focus()
+      return
+    }
+    if (target.key === "productFeatures") {
+      const removeButtons = commercialPanelRef.current
+        ? Array.from(
+            commercialPanelRef.current.querySelectorAll<HTMLButtonElement>(
+              'button[data-feature-remove="true"]'
+            )
+          )
+        : []
+      const firstEnabledRemove = removeButtons.find(btn => isFocusableElement(btn))
+      if (firstEnabledRemove) {
+        firstEnabledRemove.focus()
+        return
+      }
+      const featureErrorEl = document.getElementById("productFeatures-error")
+      if (isFocusableElement(featureErrorEl)) {
+        featureErrorEl.focus()
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (validationAttemptCount <= 0) return
+    if (validationAttemptCount === lastHandledAttemptRef.current) return
+    lastHandledAttemptRef.current = validationAttemptCount
+
+    const firstInvalid = STEP1_DOM_FIELD_ORDER.find(entry =>
+      Boolean(validationErrors[entry.key])
+    )
+    if (!firstInvalid) {
+      pendingFocusTargetRef.current = null
+      return
+    }
+
+    if (firstInvalid.inCommercialPanel && !showAdvanced) {
+      pendingFocusTargetRef.current = firstInvalid
+      setShowAdvanced(true)
+      return
+    }
+
+    pendingFocusTargetRef.current = null
+    focusStep1Target(firstInvalid)
+  }, [
+    focusStep1Target,
+    showAdvanced,
+    validationAttemptCount,
+    validationErrors
+  ])
+
+  useEffect(() => {
+    const pending = pendingFocusTargetRef.current
+    if (!pending || !showAdvanced) return
+    pendingFocusTargetRef.current = null
+    if (validationErrors[pending.key]) {
+      focusStep1Target(pending)
+    }
+  }, [focusStep1Target, showAdvanced, validationErrors])
 
   const handleAddFeature = () => {
     const trimmed = featureInputText.trim()
@@ -605,79 +770,47 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
           </div>
         </CardHeader>
         {showAdvanced && (
-          <CardContent id="commercial-details-panel" className="space-y-4 pt-0">
+          <CardContent
+            ref={commercialPanelRef}
+            id="commercial-details-panel"
+            className="space-y-4 pt-0"
+          >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {/* Brand Name */}
-              <div className="space-y-1.5">
-                <Label htmlFor="brandName">Brand Name</Label>
-                <Input
-                  id="brandName"
-                  placeholder="e.g., Lumina Audio"
-                  value={config.brandName}
-                  maxLength={100}
-                  onChange={e => onConfigChange("brandName", e.target.value)}
-                />
-              </div>
-
-              {/* Call to Action */}
-              <div className="space-y-1.5">
-                <Label htmlFor="callToAction">Call to Action (CTA)</Label>
-                <Input
-                  id="callToAction"
-                  placeholder="e.g., Shop Now, Claim 20% Off"
-                  value={config.callToAction}
-                  maxLength={60}
-                  onChange={e => onConfigChange("callToAction", e.target.value)}
-                />
-              </div>
-
-              {/* Price */}
-              <div className="space-y-1.5">
-                <Label htmlFor="price">Price Display</Label>
-                <Input
-                  id="price"
-                  placeholder="e.g., $199 or ₹4,999"
-                  value={config.price}
-                  maxLength={50}
-                  onChange={e => onConfigChange("price", e.target.value)}
-                />
-              </div>
-
-              {/* Offer */}
-              <div className="space-y-1.5">
-                <Label htmlFor="offer">Promotional Offer</Label>
-                <Input
-                  id="offer"
-                  placeholder="e.g., 20% OFF Limited Time"
-                  value={config.offer}
-                  maxLength={100}
-                  onChange={e => onConfigChange("offer", e.target.value)}
-                />
-              </div>
-
-              {/* Target Audience */}
-              <div className="space-y-1.5">
-                <Label htmlFor="targetAudience">Target Audience</Label>
-                <Input
-                  id="targetAudience"
-                  placeholder="e.g., Remote professionals and audiophiles"
-                  value={config.targetAudience}
-                  maxLength={300}
-                  onChange={e => onConfigChange("targetAudience", e.target.value)}
-                />
-              </div>
-
-              {/* Campaign Objective */}
-              <div className="space-y-1.5">
-                <Label htmlFor="campaignObjective">Campaign Objective</Label>
-                <Input
-                  id="campaignObjective"
-                  placeholder="e.g., Product launch awareness"
-                  value={config.campaignObjective}
-                  maxLength={80}
-                  onChange={e => onConfigChange("campaignObjective", e.target.value)}
-                />
-              </div>
+              {COMMERCIAL_TEXT_FIELDS.map(field => {
+                const fieldError = validationErrors[field.key]
+                const errorId = `${field.id}-error`
+                return (
+                  <div key={field.key} className="space-y-1.5">
+                    <Label htmlFor={field.id}>{field.label}</Label>
+                    <Input
+                      id={field.id}
+                      placeholder={field.placeholder}
+                      value={config[field.key]}
+                      maxLength={field.maxLength}
+                      aria-invalid={Boolean(fieldError)}
+                      aria-describedby={fieldError ? errorId : undefined}
+                      onChange={e => onConfigChange(field.key, e.target.value)}
+                      className={cn(
+                        fieldError &&
+                          "border-destructive focus-visible:ring-destructive"
+                      )}
+                    />
+                    {fieldError && (
+                      <p
+                        id={errorId}
+                        role="alert"
+                        className="text-destructive flex items-center gap-1 text-xs"
+                      >
+                        <IconAlertCircle
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0"
+                        />
+                        {fieldError}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
 
               {/* Product Features */}
               <div className="space-y-2 sm:col-span-2">
@@ -694,6 +827,12 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                     value={featureInputText}
                     maxLength={200}
                     disabled={config.productFeatures.length >= 10}
+                    aria-invalid={Boolean(validationErrors.productFeatures)}
+                    aria-describedby={
+                      validationErrors.productFeatures
+                        ? "productFeatures-error"
+                        : undefined
+                    }
                     onChange={e => setFeatureInputText(e.target.value)}
                     onKeyDown={e => {
                       if (e.key === "Enter") {
@@ -701,6 +840,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                         handleAddFeature()
                       }
                     }}
+                    className={cn(
+                      validationErrors.productFeatures &&
+                        "border-destructive focus-visible:ring-destructive"
+                    )}
                   />
                   <Button
                     type="button"
@@ -724,6 +867,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                         <span className="max-w-[280px] truncate">{feat}</span>
                         <button
                           type="button"
+                          data-feature-remove="true"
                           onClick={() => handleRemoveFeature(index)}
                           className="hover:bg-muted focus-visible:ring-ring text-muted-foreground hover:text-foreground rounded-full p-0.5 focus-visible:outline-none focus-visible:ring-2"
                           title="Remove feature"
@@ -737,8 +881,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 )}
                 {validationErrors.productFeatures && (
                   <p
+                    id="productFeatures-error"
                     role="alert"
-                    className="text-destructive flex items-center gap-1 text-xs"
+                    tabIndex={-1}
+                    className="text-destructive ring-offset-background focus-visible:ring-ring flex items-center gap-1 rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
                   >
                     <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
                     {validationErrors.productFeatures}

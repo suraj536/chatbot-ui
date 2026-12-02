@@ -95,6 +95,40 @@ function getModelDisplayName(model: SupportedVisualModel): string {
   return VISUAL_MODEL_CAPABILITIES[model]?.shortName || "Stability Ultra"
 }
 
+interface Step3ValidationTarget {
+  key: "backgroundPrompt" | "negativePrompt" | "visualSeed"
+  elementId: string
+  inAdvancedPanel: boolean
+}
+
+const STEP3_DOM_FIELD_ORDER: readonly Step3ValidationTarget[] = [
+  {
+    key: "backgroundPrompt",
+    elementId: "visual-bg-prompt",
+    inAdvancedPanel: false
+  },
+  {
+    key: "negativePrompt",
+    elementId: "visual-negative-prompt",
+    inAdvancedPanel: true
+  },
+  {
+    key: "visualSeed",
+    elementId: "visual-seed-input",
+    inAdvancedPanel: true
+  }
+]
+
+function isStep3FocusableElement(
+  el: HTMLElement | null
+): el is HTMLElement {
+  if (!el || el.hidden || el.getAttribute("aria-hidden") === "true") {
+    return false
+  }
+  const maybeDisableable = el as HTMLInputElement
+  return !maybeDisableable.disabled
+}
+
 export interface AdStudioVisualStepProps {
   workspaceId: string
   config: AdStudioConfig
@@ -108,6 +142,7 @@ export interface AdStudioVisualStepProps {
   isGeneratingVisual: boolean
   visualGenerationError: string | null
   visualFieldErrors: Record<string, string>
+  validationAttemptCount?: number
   isVisualPromptStale: boolean
   isVisualFormatStale: boolean
   isVisualStale: boolean
@@ -137,6 +172,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   isGeneratingVisual,
   visualGenerationError,
   visualFieldErrors,
+  validationAttemptCount = 0,
   isVisualPromptStale,
   isVisualFormatStale,
   isVisualStale,
@@ -157,6 +193,8 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   const [copiedPrompt, setCopiedPrompt] = useState(false)
   const isMountedRef = useRef(true)
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const errorBannerRef = useRef<HTMLDivElement | null>(null)
+  const lastHandledAttemptRef = useRef<number>(0)
 
   useEffect(() => {
     isMountedRef.current = true
@@ -208,11 +246,45 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   }
 
   const promptError = visualFieldErrors.backgroundPrompt
+  const providerError = visualFieldErrors.visualProvider
+  const modelError = visualFieldErrors.visualModel
   const negPromptError = visualFieldErrors.negativePrompt
   const seedError = visualFieldErrors.visualSeed
+  const hasPrimaryError = Boolean(promptError || providerError || modelError)
   const hasAdvancedErrors =
-    supportsAdvancedControls && Boolean(negPromptError || seedError)
+    supportsAdvancedControls &&
+    !hasPrimaryError &&
+    Boolean(negPromptError || seedError)
   const isAdvancedExpanded = showAdvanced || hasAdvancedErrors
+
+  useEffect(() => {
+    if (validationAttemptCount <= 0) return
+    if (validationAttemptCount === lastHandledAttemptRef.current) return
+    lastHandledAttemptRef.current = validationAttemptCount
+
+    const firstInvalid = STEP3_DOM_FIELD_ORDER.find(entry => {
+      if (entry.inAdvancedPanel && !supportsAdvancedControls) return false
+      return Boolean(visualFieldErrors[entry.key])
+    })
+
+    if (firstInvalid && (!firstInvalid.inAdvancedPanel || isAdvancedExpanded)) {
+      const targetEl = document.getElementById(firstInvalid.elementId)
+      if (isStep3FocusableElement(targetEl)) {
+        targetEl.focus()
+        return
+      }
+    }
+
+    if (!firstInvalid && visualGenerationError && errorBannerRef.current) {
+      errorBannerRef.current.focus()
+    }
+  }, [
+    isAdvancedExpanded,
+    supportsAdvancedControls,
+    validationAttemptCount,
+    visualFieldErrors,
+    visualGenerationError
+  ])
 
   return (
     <div className="space-y-6">
@@ -290,8 +362,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
           {/* Error Banner */}
           {visualGenerationError && (
             <div
+              ref={errorBannerRef}
               role="alert"
-              className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border p-3.5 text-xs"
+              tabIndex={-1}
+              className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring flex items-start gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
             >
               <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
               <div className="flex-1">
