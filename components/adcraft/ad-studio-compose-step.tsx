@@ -183,9 +183,70 @@ const PRESET_SWATCH_NAMES: Record<string, string> = {
   "#111827": "Charcoal Black"
 }
 
+function describeHexColorName(normalizedHex: string): string | null {
+  const clean = normalizedHex.replace("#", "")
+  const full =
+    clean.length === 3
+      ? clean
+          .split("")
+          .map(ch => ch + ch)
+          .join("")
+      : clean
+  if (!/^[0-9a-f]{6}$/i.test(full)) {
+    return null
+  }
+
+  const r = parseInt(full.slice(0, 2), 16) / 255
+  const g = parseInt(full.slice(2, 4), 16) / 255
+  const b = parseInt(full.slice(4, 6), 16) / 255
+  const max = Math.max(r, g, b)
+  const min = Math.min(r, g, b)
+  const delta = max - min
+  const lightness = (max + min) / 2
+  const saturation =
+    delta === 0 ? 0 : delta / (1 - Math.abs(2 * lightness - 1))
+
+  if (lightness >= 0.96) return "White"
+  if (lightness <= 0.08) return "Black"
+  if (saturation < 0.12) {
+    if (lightness < 0.3) return "Dark Gray"
+    if (lightness > 0.72) return "Light Gray"
+    return "Gray"
+  }
+
+  let hue = 0
+  if (max === r) {
+    hue = ((g - b) / delta + (g < b ? 6 : 0)) * 60
+  } else if (max === g) {
+    hue = ((b - r) / delta + 2) * 60
+  } else {
+    hue = ((r - g) / delta + 4) * 60
+  }
+
+  let baseHue = "Red"
+  if (hue >= 15 && hue < 42) baseHue = "Orange"
+  else if (hue >= 42 && hue < 68) baseHue = "Yellow"
+  else if (hue >= 68 && hue < 155) baseHue = "Green"
+  else if (hue >= 155 && hue < 195) baseHue = "Teal"
+  else if (hue >= 195 && hue < 255) baseHue = "Blue"
+  else if (hue >= 255 && hue < 290) baseHue = "Purple"
+  else if (hue >= 290 && hue < 345) baseHue = "Pink"
+
+  if (lightness < 0.3) return `Dark ${baseHue}`
+  if (lightness > 0.72) return `Light ${baseHue}`
+  return baseHue
+}
+
 function formatSwatchTitle(hex: string): string {
-  const named = PRESET_SWATCH_NAMES[hex.trim().toLowerCase()]
-  return named ? `${named} (${hex})` : hex
+  const trimmed = hex.trim()
+  const lower = trimmed.toLowerCase()
+  const expanded =
+    /^#[0-9a-f]{3}$/i.test(lower)
+      ? `#${lower[1]}${lower[1]}${lower[2]}${lower[2]}${lower[3]}${lower[3]}`
+      : lower
+  const named =
+    PRESET_SWATCH_NAMES[expanded] || describeHexColorName(expanded)
+  return named ? `${named} (${trimmed})` : trimmed
 }
 
 function formatDirectionalOffsetText(
@@ -1574,13 +1635,14 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     const isSelected =
                       compositionStyling.accentColor.toLowerCase() ===
                       swatch.toLowerCase()
+                    const swatchLabel = formatSwatchTitle(swatch)
                     return (
                       <button
                         key={swatch}
                         type="button"
-                        aria-label={`Select accent color ${swatch}`}
+                        aria-label={`Select accent color ${swatchLabel}${isSelected ? ", selected" : ""}`}
                         aria-pressed={isSelected}
-                        title={formatSwatchTitle(swatch)}
+                        title={swatchLabel}
                         onClick={() =>
                           onStylePatch({
                             accentColor: swatch,

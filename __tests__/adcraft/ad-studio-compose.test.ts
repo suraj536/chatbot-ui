@@ -596,7 +596,7 @@ describe("Checkpoint 4.1 — Advertisement Editing, Creative Refinement, Preview
       })
       expect(onStyleChange).toHaveBeenCalledWith("productScale", 0.75)
 
-      fireEvent.click(getByLabelText("Select accent color #2563EB"))
+      fireEvent.click(getByLabelText("Select accent color Royal Blue (#2563EB)"))
       expect(onStylePatch).toHaveBeenCalledWith({
         accentColor: "#2563EB",
         ctaTextColor: "#FFFFFF"

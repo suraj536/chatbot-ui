@@ -52,6 +52,7 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
     initialStyling?: Partial<AdCompositionStyling>
     initialFormat?: AdExportFormat
     initialQuality?: number
+    colorPaletteSuggestion?: string[]
     onStyleChangeSpy?: jest.Mock
     onStylePatchSpy?: jest.Mock
     onSelectHeadlineSpy?: jest.Mock
@@ -63,22 +64,32 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
     initialStyling,
     initialFormat = "png",
     initialQuality = 0.92,
+    colorPaletteSuggestion,
     onStyleChangeSpy,
     onStylePatchSpy,
     onSelectHeadlineSpy,
     onSelectCopySpy,
     onExportQualitySpy
   }) => {
+    const activeCopy: GeneratedAdCopy = colorPaletteSuggestion
+      ? {
+          ...sampleCopy,
+          suggestedLayout: {
+            ...sampleCopy.suggestedLayout,
+            colorPaletteSuggestion
+          }
+        }
+      : sampleCopy
     const [editableCopy, setEditableCopy] = useState<EditableAdCopy>({
-      headline: sampleCopy.headline,
-      primaryText: sampleCopy.primaryText,
-      description: sampleCopy.description,
-      callToAction: sampleCopy.callToAction,
-      backgroundPrompt: sampleCopy.backgroundPrompt
+      headline: activeCopy.headline,
+      primaryText: activeCopy.primaryText,
+      description: activeCopy.description,
+      callToAction: activeCopy.callToAction,
+      backgroundPrompt: activeCopy.backgroundPrompt
     })
     const [badgeText, setBadgeText] = useState("$199 • 20% OFF")
     const [styling, setStyling] = useState<AdCompositionStyling>({
-      ...resolveInitialCompositionStyling(sampleCopy),
+      ...resolveInitialCompositionStyling(activeCopy),
       accentColor: "#2563EB",
       textColor: "light",
       textPlacement: "bottom",
@@ -97,7 +108,7 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
           price: "$199",
           offer: "20% OFF"
         }}
-        generatedCopy={sampleCopy}
+        generatedCopy={activeCopy}
         editableCopy={editableCopy}
         editableBadgeText={badgeText}
         productImage={{
@@ -368,13 +379,38 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
     const swatchGroup = getByRole("group", {
       name: /CTA & Badge Accent Color Swatches/i
     })
-    const blueSwatch = within(swatchGroup).getByRole("button", {
-      name: "Select accent color #2563EB"
-    })
-    const orangeSwatch = within(swatchGroup).getByRole("button", {
-      name: "Select accent color #FF4500"
+    const swatchButtons = within(swatchGroup).getAllByRole("button")
+    const swatchLabels = swatchButtons.map(
+      btn => btn.getAttribute("aria-label") || ""
+    )
+    expect(new Set(swatchLabels).size).toBe(swatchButtons.length)
+    swatchLabels.forEach(label => {
+      expect(label).toMatch(
+        /^Select accent color [A-Za-z][A-Za-z ]+ \(#[0-9A-Fa-f]{3,6}\)(?:, selected)?$/
+      )
     })
 
+    const blueSwatch = within(swatchGroup).getByRole("button", {
+      name: "Select accent color Royal Blue (#2563EB), selected"
+    })
+    const orangeSwatch = within(swatchGroup).getByRole("button", {
+      name: "Select accent color Flame Orange (#FF4500)"
+    })
+    within(swatchGroup).getByRole("button", {
+      name: "Select accent color Emerald Green (#16A34A)"
+    })
+    within(swatchGroup).getByRole("button", {
+      name: "Select accent color Crimson Red (#DC2626)"
+    })
+    within(swatchGroup).getByRole("button", {
+      name: "Select accent color Violet Purple (#7C3AED)"
+    })
+    within(swatchGroup).getByRole("button", {
+      name: "Select accent color Charcoal Black (#111827)"
+    })
+
+    expect(blueSwatch.getAttribute("title")).toBe("Royal Blue (#2563EB)")
+    expect(orangeSwatch.getAttribute("title")).toBe("Flame Orange (#FF4500)")
     expect(blueSwatch.getAttribute("aria-pressed")).toBe("true")
     expect(orangeSwatch.getAttribute("aria-pressed")).toBe("false")
     expect(blueSwatch.className).toContain("focus-visible:ring-2")
@@ -395,7 +431,13 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
       ctaTextColor: deriveReadableCtaTextColor("#FF4500")
     })
     expect(orangeSwatch.getAttribute("aria-pressed")).toBe("true")
+    expect(orangeSwatch.getAttribute("aria-label")).toBe(
+      "Select accent color Flame Orange (#FF4500), selected"
+    )
     expect(blueSwatch.getAttribute("aria-pressed")).toBe("false")
+    expect(blueSwatch.getAttribute("aria-label")).toBe(
+      "Select accent color Royal Blue (#2563EB)"
+    )
     expect(darkBtn.getAttribute("aria-pressed")).toBe("true")
     expect(whiteBtn.getAttribute("aria-pressed")).toBe("false")
 
@@ -406,6 +448,39 @@ describe("Phase 5.5 Step 3 — AdStudioComposeStep Composition Controls Accessib
     fireEvent.click(darkBtn)
     expect(darkBtn.getAttribute("aria-pressed")).toBe("true")
     expect(whiteBtn.getAttribute("aria-pressed")).toBe("false")
+  })
+
+  it("derives human-readable accessible names for non-preset AI palette swatches", () => {
+    const { getByRole } = render(
+      <ComposeStepHarness
+        colorPaletteSuggestion={["#0F172A", "#06B6D4", "#F8FAFC"]}
+        initialStyling={{ accentColor: "#06B6D4" }}
+      />
+    )
+
+    const swatchGroup = getByRole("group", {
+      name: /CTA & Badge Accent Color Swatches/i
+    })
+    const cyanSwatch = within(swatchGroup).getByRole("button", {
+      name: "Select accent color Teal (#06B6D4), selected"
+    })
+    const navySwatch = within(swatchGroup).getByRole("button", {
+      name: "Select accent color Dark Blue (#0F172A)"
+    })
+    const offWhiteSwatch = within(swatchGroup).getByRole("button", {
+      name: "Select accent color White (#F8FAFC)"
+    })
+
+    expect(cyanSwatch.getAttribute("aria-pressed")).toBe("true")
+    expect(navySwatch.getAttribute("aria-pressed")).toBe("false")
+    expect(offWhiteSwatch.getAttribute("aria-pressed")).toBe("false")
+
+    const allButtons = within(swatchGroup).getAllByRole("button")
+    allButtons.forEach(button => {
+      expect(button.getAttribute("aria-label")).toMatch(
+        /^Select accent color [A-Za-z][A-Za-z ]+ \(#[0-9A-Fa-f]{3,6}\)(?:, selected)?$/
+      )
+    })
   })
 
   it("provides meaningful aria-valuetext, focus rings, and preserved min/max/step behavior across all 11 sliders including Auto & PNG Lossless modes", () => {
