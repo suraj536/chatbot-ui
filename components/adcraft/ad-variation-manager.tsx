@@ -1,6 +1,14 @@
 "use client"
 
-import React, { FC, memo, useMemo, useState } from "react"
+import React, {
+  FC,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from "react"
 import {
   AD_VARIATION_PRESET_KEYS,
   AdVariation,
@@ -82,6 +90,9 @@ export interface AdVariationManagerProps {
 
 interface VariationComparisonCardProps {
   variation: AdVariation
+  cardNumber: number
+  totalVariations: number
+  hasDuplicateName: boolean
   isActive: boolean
   canDelete: boolean
   config: AdStudioConfig
@@ -93,9 +104,13 @@ interface VariationComparisonCardProps {
   exportQuality: number
   isExporting: boolean
   isGeneratingCopy: boolean
+  onRegisterSelectButton: (
+    variationId: string,
+    el: HTMLButtonElement | null
+  ) => void
   onSelect: (variationId: string) => void
   onRename: (variationId: string, name: string) => boolean
-  onDelete: (variationId: string) => boolean
+  onDelete: (variationId: string, cardIndex: number) => void
   onRestore: (variationId: string) => void
   onBackgroundChange?: (variationId: string, backgroundId: string | null) => void
   onExportVariation?: (variationId: string) => Promise<boolean>
@@ -104,6 +119,9 @@ interface VariationComparisonCardProps {
 const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
   ({
     variation,
+    cardNumber,
+    totalVariations,
+    hasDuplicateName,
     isActive,
     canDelete,
     config,
@@ -115,6 +133,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
     exportQuality,
     isExporting,
     isGeneratingCopy,
+    onRegisterSelectButton,
     onSelect,
     onRename,
     onDelete,
@@ -124,6 +143,19 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
   }) => {
     const [isRenaming, setIsRenaming] = useState(false)
     const [draftName, setDraftName] = useState(variation.name)
+    const [renameError, setRenameError] = useState<string | null>(null)
+    const renameButtonRef = useRef<HTMLButtonElement | null>(null)
+    const renameInputRef = useRef<HTMLInputElement | null>(null)
+    const shouldRestoreRenameFocusRef = useRef(false)
+
+    useEffect(() => {
+      if (isRenaming) {
+        renameInputRef.current?.focus()
+      } else if (shouldRestoreRenameFocusRef.current) {
+        shouldRestoreRenameFocusRef.current = false
+        renameButtonRef.current?.focus()
+      }
+    }, [isRenaming])
 
     const cardBackground = useMemo(
       () =>
@@ -161,33 +193,55 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
 
     const beginRename = () => {
       setDraftName(variation.name)
+      setRenameError(null)
       setIsRenaming(true)
+    }
+
+    const cancelRename = () => {
+      setRenameError(null)
+      shouldRestoreRenameFocusRef.current = true
+      setIsRenaming(false)
     }
 
     const commitRename = (e: React.FormEvent) => {
       e.preventDefault()
+      if (!draftName.trim()) {
+        setRenameError("Variation name cannot be empty.")
+        return
+      }
       const ok = onRename(variation.id, draftName)
       if (ok) {
+        setRenameError(null)
+        shouldRestoreRenameFocusRef.current = true
         setIsRenaming(false)
+      } else {
+        setRenameError("Could not update variation name.")
       }
     }
 
     const presetLabel = VARIATION_PRESET_LABELS[variation.preset]
     const presetHint = VARIATION_PRESET_DESCRIPTIONS[variation.preset]
+    const disambiguatedTarget = hasDuplicateName
+      ? `${variation.name} (variation ${cardNumber})`
+      : variation.name
+    const cardRegionLabel = `Variation ${cardNumber} of ${totalVariations}: ${variation.name}`
+    const selectionLabel = `Select variation ${cardNumber} of ${totalVariations}: ${variation.name} (${presetLabel})${isActive ? ", active" : ""}`
+    const renameErrorId = `rename-error-${variation.id}`
 
     return (
-      <div
+      <article
+        aria-label={cardRegionLabel}
         data-testid={`variation-card-${variation.id}`}
         data-active={isActive ? "true" : "false"}
         className={cn(
-          "bg-card flex flex-col justify-between rounded-xl border p-3 transition-all",
+          "bg-card flex min-w-0 flex-col justify-between rounded-xl border p-3 transition-all",
           isActive
             ? "border-primary ring-primary/25 shadow-sm ring-2"
             : "border-border hover:border-primary/40"
         )}
       >
         {/* Top Metadata Row */}
-        <div className="mb-2 flex items-center justify-between gap-2">
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
               variant={isActive ? "default" : "secondary"}
@@ -200,7 +254,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 variant="outline"
                 className="border-primary/40 text-primary text-[10px]"
               >
-                <IconCheck className="mr-0.5 size-2.5" />
+                <IconCheck aria-hidden="true" className="mr-0.5 size-2.5" />
                 Active
               </Badge>
             )}
@@ -215,14 +269,8 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
           )}
         </div>
 
-        {/* Clickable Live Canvas Selection Area (no nested interactive buttons) */}
-        <button
-          type="button"
-          onClick={() => onSelect(variation.id)}
-          aria-pressed={isActive}
-          data-testid={`select-variation-${variation.id}`}
-          className="focus-visible:ring-ring group block w-full rounded-lg text-left focus-visible:outline-none focus-visible:ring-2"
-        >
+        {/* Separated Preview + Semantic Selection Button (overlay covers preview container safely without nested controls) */}
+        <div className="relative">
           <AdCanvasPreview
             compositionInput={compositionResult.input}
             compositionInputError={compositionResult.error}
@@ -232,56 +280,87 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
             canvasTestId={`ad-variation-canvas-preview-${variation.id}`}
           />
 
-          <div className="mt-2 space-y-0.5 px-0.5">
-            <p className="group-hover:text-primary truncate text-xs font-semibold">
+          <button
+            ref={el => onRegisterSelectButton(variation.id, el)}
+            type="button"
+            onClick={() => onSelect(variation.id)}
+            aria-pressed={isActive}
+            aria-label={selectionLabel}
+            data-testid={`select-variation-${variation.id}`}
+            className="ring-offset-background focus-visible:ring-ring group -mx-0.5 mt-2 block w-full rounded-lg p-0.5 text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+          >
+            <span className="group-hover:text-primary block truncate text-xs font-semibold">
               {variation.name}
-            </p>
-            <p className="text-muted-foreground truncate text-[11px]">
+            </span>
+            <span className="text-muted-foreground block truncate text-[11px]">
               {variation.headline || "Untitled headline"}
-            </p>
-            <p
-              className="text-muted-foreground/80 truncate text-[10px]"
+            </span>
+            <span
+              className="text-muted-foreground/80 block truncate text-[10px]"
               title={presetHint}
             >
               CTA: {variation.callToAction || config.callToAction} · Text:{" "}
               {variation.styling.textPlacement}
-            </p>
-          </div>
-        </button>
+            </span>
+          </button>
+        </div>
 
         {/* Inline Rename Form */}
         {isRenaming && (
           <form
             onSubmit={commitRename}
-            className="mt-2 flex items-center gap-1.5 border-t pt-2"
+            className="mt-2 space-y-1 border-t pt-2"
           >
-            <Input
-              value={draftName}
-              onChange={e => setDraftName(e.target.value)}
-              aria-label={`Rename ${variation.name}`}
-              maxLength={60}
-              autoFocus
-              className="h-7 text-xs"
-            />
-            <Button
-              type="submit"
-              size="sm"
-              variant="secondary"
-              disabled={!draftName.trim()}
-              className="h-7 px-2 text-[11px]"
-            >
-              Save
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => setIsRenaming(false)}
-              aria-label="Cancel rename"
-              className="h-7 px-1.5"
-            >
-              <IconX className="size-3.5" />
-            </Button>
+            <div className="flex items-center gap-1.5">
+              <Input
+                ref={renameInputRef}
+                value={draftName}
+                onChange={e => {
+                  setDraftName(e.target.value)
+                  if (renameError) setRenameError(null)
+                }}
+                onKeyDown={e => {
+                  if (e.key === "Escape") {
+                    e.preventDefault()
+                    cancelRename()
+                  }
+                }}
+                aria-label={`Rename ${disambiguatedTarget}`}
+                aria-invalid={Boolean(renameError)}
+                aria-describedby={renameError ? renameErrorId : undefined}
+                maxLength={60}
+                className="h-7 text-xs"
+              />
+              <Button
+                type="submit"
+                size="sm"
+                variant="secondary"
+                disabled={!draftName.trim()}
+                className="h-7 px-2 text-[11px]"
+              >
+                Save
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={cancelRename}
+                aria-label={`Cancel renaming ${disambiguatedTarget}`}
+                className="h-7 px-1.5"
+              >
+                <IconX aria-hidden="true" className="size-3.5" />
+              </Button>
+            </div>
+            {renameError && (
+              <p
+                id={renameErrorId}
+                role="status"
+                aria-live="polite"
+                className="text-destructive text-[11px]"
+              >
+                {renameError}
+              </p>
+            )}
           </form>
         )}
 
@@ -296,12 +375,12 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
             </label>
             <select
               id={`variation-bg-${variation.id}`}
-              aria-label={`Background for ${variation.name}`}
+              aria-label={`Background for ${disambiguatedTarget}`}
               value={cardBackground?.id || ""}
               onChange={e =>
                 onBackgroundChange(variation.id, e.target.value || null)
               }
-              className="border-input bg-background flex h-7 w-full rounded-md border px-2 text-[11px]"
+              className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-7 w-full rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
             >
               {generatedBackgrounds.map((bg, idx) => (
                 <option key={bg.id} value={bg.id}>
@@ -317,14 +396,15 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
           <div className="flex flex-wrap items-center gap-1">
             {!isRenaming && (
               <Button
+                ref={renameButtonRef}
                 type="button"
                 variant="ghost"
                 size="sm"
                 onClick={beginRename}
-                aria-label={`Rename ${variation.name}`}
+                aria-label={`Rename ${disambiguatedTarget}`}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <IconEdit className="size-3" />
+                <IconEdit aria-hidden="true" className="size-3" />
                 Rename
               </Button>
             )}
@@ -333,11 +413,11 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               variant="ghost"
               size="sm"
               onClick={() => onRestore(variation.id)}
-              aria-label={`Restore ${variation.name}`}
+              aria-label={`Restore ${disambiguatedTarget}`}
               title="Restore this variation's initial snapshot"
               className="h-7 gap-1 px-2 text-[11px]"
             >
-              <IconRestore className="size-3" />
+              <IconRestore aria-hidden="true" className="size-3" />
               Restore
             </Button>
           </div>
@@ -354,10 +434,10 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                   Boolean(compositionResult.error)
                 }
                 onClick={() => onExportVariation(variation.id)}
-                aria-label={`Export ${variation.name}`}
+                aria-label={`Export ${disambiguatedTarget}`}
                 className="h-7 gap-1 px-2 text-[11px]"
               >
-                <IconDownload className="size-3" />
+                <IconDownload aria-hidden="true" className="size-3" />
                 Export
               </Button>
             )}
@@ -366,8 +446,8 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               variant="ghost"
               size="sm"
               disabled={!canDelete}
-              onClick={() => onDelete(variation.id)}
-              aria-label={`Delete ${variation.name}`}
+              onClick={() => onDelete(variation.id, cardNumber - 1)}
+              aria-label={`Delete ${disambiguatedTarget}`}
               title={
                 canDelete
                   ? "Delete variation"
@@ -375,11 +455,11 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               }
               className="text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 text-[11px] disabled:opacity-40"
             >
-              <IconTrash className="size-3.5" />
+              <IconTrash aria-hidden="true" className="size-3.5" />
             </Button>
           </div>
         </div>
-      </div>
+      </article>
     )
   }
 )
@@ -422,6 +502,98 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
   const [addMode, setAddMode] = useState<AdVariationPresetKey | "duplicate">(
     "duplicate"
   )
+  const [statusAnnouncement, setStatusAnnouncement] = useState<string>("")
+  const selectButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map())
+  const pendingFocusVariationIdRef = useRef<string | null>(null)
+  const variationsRef = useRef(variations)
+  variationsRef.current = variations
+
+  useEffect(() => {
+    const targetId = pendingFocusVariationIdRef.current
+    if (!targetId) return
+    pendingFocusVariationIdRef.current = null
+    selectButtonRefs.current.get(targetId)?.focus()
+  }, [variations])
+
+  const registerSelectButton = useCallback(
+    (variationId: string, el: HTMLButtonElement | null) => {
+      if (el) {
+        selectButtonRefs.current.set(variationId, el)
+      } else {
+        selectButtonRefs.current.delete(variationId)
+      }
+    },
+    []
+  )
+
+  const handleRenameWithAnnouncement = useCallback(
+    (variationId: string, name: string): boolean => {
+      const ok = onRenameVariation(variationId, name)
+      if (ok) {
+        setStatusAnnouncement(`Variation renamed to ${name.trim()}.`)
+      }
+      return ok
+    },
+    [onRenameVariation]
+  )
+
+  const handleDeleteWithFocus = useCallback(
+    (variationId: string, cardIndex: number) => {
+      const remaining = variationsRef.current.filter(v => v.id !== variationId)
+      const nextTarget =
+        remaining[Math.min(cardIndex, Math.max(0, remaining.length - 1))]
+      pendingFocusVariationIdRef.current = nextTarget?.id ?? null
+      const deleted = onDeleteVariation(variationId)
+      if (!deleted) {
+        pendingFocusVariationIdRef.current = null
+        return
+      }
+      setStatusAnnouncement(
+        `Variation deleted. ${remaining.length} variation${remaining.length === 1 ? "" : "s"} remaining.`
+      )
+    },
+    [onDeleteVariation]
+  )
+
+  const handleRestoreWithAnnouncement = useCallback(
+    (variationId: string) => {
+      onRestoreVariation(variationId)
+      setStatusAnnouncement("Variation restored to initial snapshot.")
+    },
+    [onRestoreVariation]
+  )
+
+  const handleGeneratePresetsWithAnnouncement = useCallback(() => {
+    onGeneratePresetVariations()
+    setStatusAnnouncement("Generated 4 preset variations.")
+  }, [onGeneratePresetVariations])
+
+  const handleAddVariationWithAnnouncement = useCallback(() => {
+    const createdId = onAddVariation(addMode)
+    if (createdId) {
+      const nextCount = Math.min(
+        MAX_AD_VARIATIONS,
+        variationsRef.current.length + 1
+      )
+      setStatusAnnouncement(
+        `Added variation (${nextCount} of ${MAX_AD_VARIATIONS}).`
+      )
+    }
+  }, [addMode, onAddVariation])
+
+  const nameCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const v of variations) {
+      const normalized = v.name.trim().toLowerCase()
+      counts.set(normalized, (counts.get(normalized) ?? 0) + 1)
+    }
+    return counts
+  }, [variations])
+
+  const activeVariation = useMemo(
+    () => variations.find(v => v.id === activeVariationId) ?? variations[0],
+    [activeVariationId, variations]
+  )
 
   const isAtVariationLimit = variations.length >= MAX_AD_VARIATIONS
   const canDelete = variations.length > 1
@@ -454,14 +626,24 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
     <Card data-testid="ad-variation-manager">
       <CardHeader className="pb-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <IconLayoutGrid className="text-primary size-4" />
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <IconLayoutGrid aria-hidden="true" className="text-primary size-4 shrink-0" />
             <CardTitle className="text-base font-semibold">
               Ad Variations & Comparison
             </CardTitle>
             <Badge variant="outline" className="font-mono text-[11px]">
               {variations.length} / {MAX_AD_VARIATIONS}
             </Badge>
+            {activeVariation && (
+              <Badge
+                variant="secondary"
+                data-testid="variation-manager-active-badge"
+                className="max-w-[200px] truncate text-[11px] font-normal"
+                title={activeVariation.name}
+              >
+                Active: {activeVariation.name}
+              </Badge>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -469,10 +651,10 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               type="button"
               variant="secondary"
               size="sm"
-              onClick={onGeneratePresetVariations}
-              className="h-8 gap-1.5 text-xs"
+              onClick={handleGeneratePresetsWithAnnouncement}
+              className="h-auto min-h-8 gap-1.5 whitespace-normal py-1 text-center text-xs"
             >
-              <IconSparkles className="size-3.5" />
+              <IconSparkles aria-hidden="true" className="size-3.5 shrink-0" />
               Generate 4 Preset Variations
             </Button>
 
@@ -489,12 +671,12 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               >
                 {isExporting ? (
                   <>
-                    <IconLoader2 className="size-3.5 animate-spin" />
+                    <IconLoader2 aria-hidden="true" className="size-3.5 animate-spin" />
                     Exporting All...
                   </>
                 ) : (
                   <>
-                    <IconDownload className="size-3.5" />
+                    <IconDownload aria-hidden="true" className="size-3.5" />
                     Export All ({variations.length})
                   </>
                 )}
@@ -508,9 +690,19 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
       </CardHeader>
 
       <CardContent className="space-y-4">
+        <p
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="variation-manager-live-status"
+          className="sr-only"
+        >
+          {statusAnnouncement}
+        </p>
+
         {/* Toolbar: Add / Duplicate + Optional Explicit AI Copy Rewrite */}
         <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5">
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
             <select
               aria-label="New variation preset mode"
               value={addMode}
@@ -518,7 +710,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               onChange={e =>
                 setAddMode(e.target.value as AdVariationPresetKey | "duplicate")
               }
-              className="border-input bg-background flex h-8 rounded-md border px-2.5 text-xs disabled:opacity-50"
+              className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 max-w-full rounded-md border px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
             >
               <option value="duplicate">Duplicate Active Variation</option>
               {AD_VARIATION_PRESET_KEYS.map(key => (
@@ -532,13 +724,13 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               variant="outline"
               size="sm"
               disabled={isAtVariationLimit}
-              onClick={() => onAddVariation(addMode)}
+              onClick={handleAddVariationWithAnnouncement}
               className="h-8 gap-1 text-xs"
             >
               {addMode === "duplicate" ? (
-                <IconCopy className="size-3.5" />
+                <IconCopy aria-hidden="true" className="size-3.5" />
               ) : (
-                <IconPlus className="size-3.5" />
+                <IconPlus aria-hidden="true" className="size-3.5" />
               )}
               {isAtVariationLimit
                 ? `Limit Reached (${MAX_AD_VARIATIONS})`
@@ -558,16 +750,16 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
                   ? "Select Cloudflare Workers AI or Google Gemini in Step 2 to run AI rewrites"
                   : `Rewrite active variation copy via ${formatProviderName(copyProvider)}${copyModel ? ` (${copyModel})` : ""}`
               }
-              className="h-8 gap-1.5 text-xs"
+              className="h-auto min-h-8 gap-1.5 whitespace-normal py-1 text-center text-xs"
             >
               {isGeneratingCopy ? (
                 <>
-                  <IconLoader2 className="size-3.5 animate-spin" />
+                  <IconLoader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
                   Rewriting Active Copy...
                 </>
               ) : (
                 <>
-                  <IconSparkles className="size-3.5" />
+                  <IconSparkles aria-hidden="true" className="size-3.5 shrink-0" />
                   AI Rewrite Active Copy ({formatProviderName(copyProvider)})
                 </>
               )}
@@ -581,7 +773,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             role="alert"
             className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-2.5 text-xs"
           >
-            <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+            <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
             <div>
               <p className="font-semibold">AI Copy Rewrite Notice</p>
               <p className="text-muted-foreground mt-0.5">
@@ -603,7 +795,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             )}
           >
             <div className="flex items-center gap-2">
-              <IconCheck className="size-4 shrink-0" />
+              <IconCheck aria-hidden="true" className="size-4 shrink-0" />
               <span>
                 Batch Export: exported{" "}
                 <strong>{lastBatchExportSummary.exportedCount}</strong> of{" "}
@@ -619,32 +811,42 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
 
         {/* Responsive Real-Canvas Comparison Grid */}
         <div
+          role="region"
+          aria-label="Ad variations comparison list"
           data-testid="variation-comparison-grid"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2"
+          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2"
         >
-          {variations.map(variation => (
-            <VariationComparisonCard
-              key={variation.id}
-              variation={variation}
-              isActive={variation.id === activeVariationId}
-              canDelete={canDelete}
-              config={config}
-              productImage={productImage}
-              logoImage={logoImage}
-              generatedBackgrounds={generatedBackgrounds}
-              selectedBackground={selectedBackground}
-              exportFormat={exportFormat}
-              exportQuality={exportQuality}
-              isExporting={isExporting}
-              isGeneratingCopy={isGeneratingCopy}
-              onSelect={onSelectVariation}
-              onRename={onRenameVariation}
-              onDelete={onDeleteVariation}
-              onRestore={onRestoreVariation}
-              onBackgroundChange={onVariationBackgroundChange}
-              onExportVariation={onExportVariation}
-            />
-          ))}
+          {variations.map((variation, idx) => {
+            const hasDuplicateName =
+              (nameCounts.get(variation.name.trim().toLowerCase()) ?? 0) > 1
+            return (
+              <VariationComparisonCard
+                key={variation.id}
+                variation={variation}
+                cardNumber={idx + 1}
+                totalVariations={variations.length}
+                hasDuplicateName={hasDuplicateName}
+                isActive={variation.id === activeVariationId}
+                canDelete={canDelete}
+                config={config}
+                productImage={productImage}
+                logoImage={logoImage}
+                generatedBackgrounds={generatedBackgrounds}
+                selectedBackground={selectedBackground}
+                exportFormat={exportFormat}
+                exportQuality={exportQuality}
+                isExporting={isExporting}
+                isGeneratingCopy={isGeneratingCopy}
+                onRegisterSelectButton={registerSelectButton}
+                onSelect={onSelectVariation}
+                onRename={handleRenameWithAnnouncement}
+                onDelete={handleDeleteWithFocus}
+                onRestore={handleRestoreWithAnnouncement}
+                onBackgroundChange={onVariationBackgroundChange}
+                onExportVariation={onExportVariation}
+              />
+            )
+          })}
         </div>
       </CardContent>
     </Card>
