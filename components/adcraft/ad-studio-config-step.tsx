@@ -421,6 +421,11 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 aria-describedby={
                   validationErrors.productImage ? "productImage-error" : undefined
                 }
+                onDragEnter={e => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setIsDraggingProduct(true)
+                }}
                 onDragOver={e => {
                   e.preventDefault()
                   e.stopPropagation()
@@ -523,6 +528,11 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 aria-describedby={
                   validationErrors.logoImage ? "logoImage-error" : undefined
                 }
+                onDragEnter={e => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setIsDraggingLogo(true)
+                }}
                 onDragOver={e => {
                   e.preventDefault()
                   e.stopPropagation()

@@ -148,6 +148,14 @@ export const AdStudio: FC<AdStudioProps> = ({
     [handleRegenerateVariationCopyAI, selectedWorkspace?.id]
   )
 
+  const handleStudioDragBoundary = useCallback(
+    (e: React.DragEvent<HTMLDivElement>) => {
+      e.preventDefault()
+      e.stopPropagation()
+    },
+    []
+  )
+
   const studioScrollRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     if (studioScrollRef.current) {
@@ -223,6 +231,10 @@ export const AdStudio: FC<AdStudioProps> = ({
     <div
       ref={studioScrollRef}
       data-testid="ad-studio-scroll-container"
+      onDragEnter={handleStudioDragBoundary}
+      onDragOver={handleStudioDragBoundary}
+      onDragLeave={handleStudioDragBoundary}
+      onDrop={handleStudioDragBoundary}
       className="relative flex size-full min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
     >
       {/* Studio Header */}
