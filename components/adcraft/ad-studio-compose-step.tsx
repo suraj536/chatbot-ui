@@ -165,6 +165,44 @@ const PRESET_ACCENT_SWATCHES = [
 const PRODUCT_SELECT_CLASS =
   "border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 w-full rounded-md border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
 
+const CHECKBOX_CLASS =
+  "ring-offset-background focus-visible:ring-ring size-3.5 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+
+const RANGE_SLIDER_CLASS =
+  "accent-primary ring-offset-background focus-visible:ring-ring w-full cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+
+const COLOR_INPUT_CLASS =
+  "border-input ring-offset-background focus-visible:ring-ring h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+
+const PRESET_SWATCH_NAMES: Record<string, string> = {
+  "#ff4500": "Flame Orange",
+  "#2563eb": "Royal Blue",
+  "#16a34a": "Emerald Green",
+  "#dc2626": "Crimson Red",
+  "#7c3aed": "Violet Purple",
+  "#111827": "Charcoal Black"
+}
+
+function formatSwatchTitle(hex: string): string {
+  const named = PRESET_SWATCH_NAMES[hex.trim().toLowerCase()]
+  return named ? `${named} (${hex})` : hex
+}
+
+function formatDirectionalOffsetText(
+  value: number,
+  unit: "%" | "px",
+  positiveDirection: string,
+  negativeDirection: string,
+  zeroSuffix?: string
+): string {
+  const unitLabel = unit === "px" ? " pixels" : "%"
+  if (value === 0) {
+    return zeroSuffix ? `0${unitLabel} (${zeroSuffix})` : `0${unitLabel}`
+  }
+  const direction = value > 0 ? positiveDirection : negativeDirection
+  return `${Math.abs(value)}${unitLabel} ${direction}`
+}
+
 const CHECKERBOARD_THUMB_STYLE: React.CSSProperties = {
   backgroundImage:
     "linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%), linear-gradient(45deg, rgba(128,128,128,0.14) 25%, transparent 25%, transparent 75%, rgba(128,128,128,0.14) 75%)",
@@ -323,7 +361,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   onClick={() => onRestoreVariation(activeVariationId)}
                   className="h-8 gap-1.5 text-xs"
                 >
-                  <IconRestore className="size-3.5" />
+                  <IconRestore aria-hidden="true" className="size-3.5" />
                   Restore Original Variation
                 </Button>
               )}
@@ -333,7 +371,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 size="sm"
                 onClick={onPrevStep}
               >
-                <IconArrowLeft className="mr-1.5 size-3.5" />
+                <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
                 Back to Background Generation
               </Button>
             </div>
@@ -412,7 +450,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconTypography className="text-primary size-4" />
+              <IconTypography aria-hidden="true" className="text-primary size-4" />
               <CardTitle className="text-base font-semibold">
                 Advertisement Copy & Messaging
               </CardTitle>
@@ -424,7 +462,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               onClick={onRestoreCopyFromGenerated}
               className="h-7 gap-1 text-xs"
             >
-              <IconRestore className="size-3.5" />
+              <IconRestore aria-hidden="true" className="size-3.5" />
               Restore AI Copy
             </Button>
           </div>
@@ -437,7 +475,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="compose-headline" className="text-xs font-semibold">
-                Headline <span className="text-destructive">*</span>
+                Headline{" "}
+                <span aria-hidden="true" className="text-destructive">
+                  *
+                </span>
               </Label>
               <span
                 className={cn(
@@ -454,29 +495,39 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               id="compose-headline"
               value={editableCopy.headline}
               maxLength={150}
+              aria-required="true"
               onChange={e => onCopyFieldChange("headline", e.target.value)}
               placeholder="Enter crisp advertisement headline..."
             />
             {generatedCopy?.headlineAlternatives &&
               generatedCopy.headlineAlternatives.length > 0 &&
               onSelectHeadlineAlternative && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {generatedCopy.headlineAlternatives.map((alt, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => onSelectHeadlineAlternative(alt)}
-                      className={cn(
-                        "rounded border px-2 py-0.5 text-[11px] transition-colors",
-                        editableCopy.headline === alt
-                          ? "border-primary bg-primary/10 text-primary font-medium"
-                          : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                      )}
-                    >
-                      {alt}
-                    </button>
-                  ))}
-                </div>
+                <fieldset className="space-y-1 pt-1">
+                  <legend className="text-muted-foreground text-[11px] font-medium">
+                    Headline Alternatives
+                  </legend>
+                  <div className="flex flex-wrap gap-1.5">
+                    {generatedCopy.headlineAlternatives.map((alt, idx) => {
+                      const isSelected = editableCopy.headline === alt
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => onSelectHeadlineAlternative(alt)}
+                          className={cn(
+                            "ring-offset-background focus-visible:ring-ring rounded border px-2 py-0.5 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+                            isSelected
+                              ? "border-primary bg-primary/10 text-primary font-medium"
+                              : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          )}
+                        >
+                          {alt}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </fieldset>
               )}
           </div>
 
@@ -484,7 +535,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <Label htmlFor="compose-primaryText" className="text-xs font-semibold">
-                Primary Text <span className="text-destructive">*</span>
+                Primary Text{" "}
+                <span aria-hidden="true" className="text-destructive">
+                  *
+                </span>
               </Label>
               <span className="text-muted-foreground text-[11px]">
                 {editableCopy.primaryText.length}/600
@@ -493,6 +547,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             <textarea
               id="compose-primaryText"
               aria-label="Primary Text"
+              aria-required="true"
               value={editableCopy.primaryText}
               maxLength={600}
               rows={3}
@@ -503,23 +558,32 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             {generatedCopy?.copyAlternatives &&
               generatedCopy.copyAlternatives.length > 0 &&
               onSelectCopyAlternative && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
-                  {generatedCopy.copyAlternatives.map((alt, idx) => (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => onSelectCopyAlternative(alt)}
-                      className={cn(
-                        "rounded border px-2 py-0.5 text-left text-[11px] transition-colors",
-                        editableCopy.primaryText === alt
-                          ? "border-primary bg-primary/10 text-primary font-medium"
-                          : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
-                      )}
-                    >
-                      {alt}
-                    </button>
-                  ))}
-                </div>
+                <fieldset className="space-y-1 pt-1">
+                  <legend className="text-muted-foreground text-[11px] font-medium">
+                    Primary Text Alternatives
+                  </legend>
+                  <div className="flex flex-wrap gap-1.5">
+                    {generatedCopy.copyAlternatives.map((alt, idx) => {
+                      const isSelected = editableCopy.primaryText === alt
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => onSelectCopyAlternative(alt)}
+                          className={cn(
+                            "ring-offset-background focus-visible:ring-ring rounded border px-2 py-0.5 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+                            isSelected
+                              ? "border-primary bg-primary/10 text-primary font-medium"
+                              : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          )}
+                        >
+                          {alt}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </fieldset>
               )}
           </div>
 
@@ -530,16 +594,21 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 <Label htmlFor="compose-description" className="text-xs font-semibold">
                   Supporting Description
                 </Label>
-                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                <label
+                  htmlFor="compose-showDescription"
+                  className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]"
+                >
                   <input
+                    id="compose-showDescription"
                     type="checkbox"
+                    aria-label="Show Supporting Description"
                     checked={showDescription}
                     onChange={e =>
                       onStyleChange("showDescription", e.target.checked)
                     }
-                    className="size-3.5 rounded"
+                    className={CHECKBOX_CLASS}
                   />
-                  Show
+                  <span aria-hidden="true">Show</span>
                 </label>
               </div>
               <span className="text-muted-foreground text-[11px]">
@@ -566,14 +635,19 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 <Label htmlFor="compose-badgeText" className="text-xs font-semibold">
                   Promotional Badge Text
                 </Label>
-                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]">
+                <label
+                  htmlFor="compose-showBadge"
+                  className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-[11px]"
+                >
                   <input
+                    id="compose-showBadge"
                     type="checkbox"
+                    aria-label="Show Promotional Badge"
                     checked={showBadge}
                     onChange={e => onStyleChange("showBadge", e.target.checked)}
-                    className="size-3.5 rounded"
+                    className={CHECKBOX_CLASS}
                   />
-                  Show
+                  <span aria-hidden="true">Show</span>
                 </label>
               </div>
               <Input
@@ -589,7 +663,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label htmlFor="compose-cta" className="text-xs font-semibold">
-                  Call to Action (CTA) <span className="text-destructive">*</span>
+                  Call to Action (CTA){" "}
+                  <span aria-hidden="true" className="text-destructive">
+                    *
+                  </span>
                 </Label>
                 <span className="text-muted-foreground text-[11px]">
                   {editableCopy.callToAction.length}/60
@@ -599,6 +676,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 id="compose-cta"
                 value={editableCopy.callToAction}
                 maxLength={60}
+                aria-required="true"
                 onChange={e => onCopyFieldChange("callToAction", e.target.value)}
                 placeholder="e.g., Shop Now"
               />
@@ -612,7 +690,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconLayout className="text-primary size-4" />
+              <IconLayout aria-hidden="true" className="text-primary size-4" />
               <CardTitle className="text-base font-semibold">
                 Layout, Placement & Spacing
               </CardTitle>
@@ -624,7 +702,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               onClick={onResetCompositionStyling}
               className="h-7 gap-1 text-xs"
             >
-              <IconRefresh className="size-3.5" />
+              <IconRefresh aria-hidden="true" className="size-3.5" />
               Reset Layout & Colors
             </Button>
           </div>
@@ -730,12 +808,16 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           {logoImage.dataUrl && (
             <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3.5 py-2.5">
               <span className="text-xs font-semibold">Brand Logo Visibility</span>
-              <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+              <label
+                htmlFor="compose-showLogo"
+                className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs"
+              >
                 <input
+                  id="compose-showLogo"
                   type="checkbox"
                   checked={showLogo}
                   onChange={e => onStyleChange("showLogo", e.target.checked)}
-                  className="size-3.5 rounded"
+                  className={CHECKBOX_CLASS}
                 />
                 Show Logo
               </label>
@@ -749,21 +831,25 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         <CardHeader className="pb-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconPhoto className="text-primary size-4" />
+              <IconPhoto aria-hidden="true" className="text-primary size-4" />
               <CardTitle className="text-base font-semibold">
                 Product Image Integration & Styling
               </CardTitle>
             </div>
             {productImage.dataUrl && (
               <div className="flex items-center gap-3">
-                <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                <label
+                  htmlFor="compose-showProduct"
+                  className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs"
+                >
                   <input
+                    id="compose-showProduct"
                     type="checkbox"
                     checked={showProduct}
                     onChange={e =>
                       onStyleChange("showProduct", e.target.checked)
                     }
-                    className="size-3.5 rounded"
+                    className={CHECKBOX_CLASS}
                   />
                   Show Product
                 </label>
@@ -774,7 +860,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   onClick={() => onStylePatch(RESET_PRODUCT_STYLING_PATCH)}
                   className="h-7 gap-1 text-xs"
                 >
-                  <IconRefresh className="size-3.5" />
+                  <IconRefresh aria-hidden="true" className="size-3.5" />
                   Reset Product
                 </Button>
               </div>
@@ -791,6 +877,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               type="file"
               accept={ALLOWED_IMAGE_TYPES.join(",")}
               aria-label="Product image upload input"
+              aria-hidden="true"
+              tabIndex={-1}
               className="hidden"
               onChange={e => {
                 if (e.target.files?.[0]) {
@@ -806,7 +894,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               role="alert"
               className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-2.5 text-xs"
             >
-              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <IconAlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
               <span>{productImageError}</span>
             </div>
           )}
@@ -859,7 +950,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       onClick={() => productUploadRef.current?.click()}
                       className="h-7 gap-1 text-[11px]"
                     >
-                      <IconUpload className="size-3" />
+                      <IconUpload aria-hidden="true" className="size-3" />
                       Replace Image
                     </Button>
                   )}
@@ -871,7 +962,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       onClick={onProductImageRemove}
                       className="text-destructive hover:bg-destructive/10 h-7 gap-1 text-[11px]"
                     >
-                      <IconTrash className="size-3" />
+                      <IconTrash aria-hidden="true" className="size-3" />
                       Remove Image
                     </Button>
                   )}
@@ -879,13 +970,14 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </div>
 
               {/* Product Integration Presets */}
-              <div className="space-y-1.5">
-                <div className="flex items-center gap-1.5">
-                  <IconSparkles className="text-primary size-3.5" />
-                  <span className="text-xs font-semibold">
-                    Product Integration Presets
-                  </span>
-                </div>
+              <fieldset className="space-y-1.5">
+                <legend className="flex items-center gap-1.5 text-xs font-semibold">
+                  <IconSparkles
+                    aria-hidden="true"
+                    className="text-primary size-3.5"
+                  />
+                  <span>Product Integration Presets</span>
+                </legend>
                 <div className="flex flex-wrap gap-1.5">
                   {PRODUCT_INTEGRATION_PRESETS.map(preset => {
                     const isSelected = matchedProductPreset === preset.id
@@ -895,6 +987,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         type="button"
                         size="sm"
                         variant={isSelected ? "default" : "outline"}
+                        aria-pressed={isSelected}
                         disabled={!showProduct}
                         title={preset.description}
                         onClick={() =>
@@ -907,7 +1000,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     )
                   })}
                 </div>
-              </div>
+              </fieldset>
 
               {/* Positioning, Alignment & Scale */}
               <div className="grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-2">
@@ -995,11 +1088,12 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     max={1.25}
                     step={0.05}
                     value={currentProductScale}
+                    aria-valuetext={`${Math.round(currentProductScale * 100)}%`}
                     disabled={!showProduct}
                     onChange={e =>
                       onStyleChange("productScale", Number(e.target.value))
                     }
-                    className="accent-primary w-full"
+                    className={RANGE_SLIDER_CLASS}
                   />
                 </div>
 
@@ -1024,11 +1118,18 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     max={100}
                     step={5}
                     value={currentProductOffsetX}
+                    aria-valuetext={formatDirectionalOffsetText(
+                      currentProductOffsetX,
+                      "%",
+                      "right",
+                      "left",
+                      "default"
+                    )}
                     disabled={!showProduct}
                     onChange={e =>
                       onStyleChange("productOffsetX", Number(e.target.value))
                     }
-                    className="accent-primary w-full"
+                    className={RANGE_SLIDER_CLASS}
                   />
                 </div>
 
@@ -1053,11 +1154,18 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     max={100}
                     step={5}
                     value={currentProductOffsetY}
+                    aria-valuetext={formatDirectionalOffsetText(
+                      currentProductOffsetY,
+                      "%",
+                      "down",
+                      "up",
+                      "default"
+                    )}
                     disabled={!showProduct}
                     onChange={e =>
                       onStyleChange("productOffsetY", Number(e.target.value))
                     }
-                    className="accent-primary w-full"
+                    className={RANGE_SLIDER_CLASS}
                   />
                 </div>
               </div>
@@ -1133,11 +1241,12 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     max={1}
                     step={0.05}
                     value={currentProductOpacity}
+                    aria-valuetext={`${Math.round(currentProductOpacity * 100)}%`}
                     disabled={!showProduct}
                     onChange={e =>
                       onStyleChange("productOpacity", Number(e.target.value))
                     }
-                    className="accent-primary w-full"
+                    className={RANGE_SLIDER_CLASS}
                   />
                 </div>
               </div>
@@ -1148,15 +1257,19 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   <span className="text-xs font-semibold">
                     Product Shadow Styling
                   </span>
-                  <label className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs">
+                  <label
+                    htmlFor="compose-productShadowEnabled"
+                    className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs"
+                  >
                     <input
+                      id="compose-productShadowEnabled"
                       type="checkbox"
                       checked={isProductShadowEnabled}
                       disabled={!showProduct}
                       onChange={e =>
                         onStyleChange("productShadowEnabled", e.target.checked)
                       }
-                      className="size-3.5 rounded"
+                      className={CHECKBOX_CLASS}
                     />
                     Enable Drop Shadow
                   </label>
@@ -1183,6 +1296,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         max={0.85}
                         step={0.05}
                         value={currentShadowIntensity}
+                        aria-valuetext={`${Math.round(currentShadowIntensity * 100)}%`}
                         disabled={!showProduct}
                         onChange={e =>
                           onStyleChange(
@@ -1190,7 +1304,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             Number(e.target.value)
                           )
                         }
-                        className="accent-primary w-full"
+                        className={RANGE_SLIDER_CLASS}
                       />
                     </div>
 
@@ -1213,6 +1327,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         max={64}
                         step={2}
                         value={currentShadowBlur}
+                        aria-valuetext={`${currentShadowBlur} pixels`}
                         disabled={!showProduct}
                         onChange={e =>
                           onStyleChange(
@@ -1220,7 +1335,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             Number(e.target.value)
                           )
                         }
-                        className="accent-primary w-full"
+                        className={RANGE_SLIDER_CLASS}
                       />
                     </div>
 
@@ -1243,6 +1358,12 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         max={30}
                         step={2}
                         value={currentShadowOffsetX}
+                        aria-valuetext={formatDirectionalOffsetText(
+                          currentShadowOffsetX,
+                          "px",
+                          "right",
+                          "left"
+                        )}
                         disabled={!showProduct}
                         onChange={e =>
                           onStyleChange(
@@ -1250,7 +1371,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             Number(e.target.value)
                           )
                         }
-                        className="accent-primary w-full"
+                        className={RANGE_SLIDER_CLASS}
                       />
                     </div>
 
@@ -1273,6 +1394,12 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         max={50}
                         step={2}
                         value={currentShadowOffsetY}
+                        aria-valuetext={formatDirectionalOffsetText(
+                          currentShadowOffsetY,
+                          "px",
+                          "down",
+                          "up"
+                        )}
                         disabled={!showProduct}
                         onChange={e =>
                           onStyleChange(
@@ -1280,7 +1407,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                             Number(e.target.value)
                           )
                         }
-                        className="accent-primary w-full"
+                        className={RANGE_SLIDER_CLASS}
                       />
                     </div>
                   </div>
@@ -1292,7 +1419,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   role="status"
                   className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 p-2.5 text-xs text-blue-700 dark:text-blue-300"
                 >
-                  <IconInfoCircle className="mt-0.5 size-4 shrink-0" />
+                  <IconInfoCircle
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0"
+                  />
                   <span>{productIntegrationHint}</span>
                 </div>
               )}
@@ -1310,7 +1440,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   onClick={() => productUploadRef.current?.click()}
                   className="h-7 gap-1 text-[11px]"
                 >
-                  <IconUpload className="size-3" />
+                  <IconUpload aria-hidden="true" className="size-3" />
                   Upload Product Cutout
                 </Button>
               )}
@@ -1323,7 +1453,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       <Card>
         <CardHeader className="pb-3">
           <div className="flex items-center gap-2">
-            <IconPalette className="text-primary size-4" />
+            <IconPalette aria-hidden="true" className="text-primary size-4" />
             <CardTitle className="text-base font-semibold">
               Appearance, Colors & Readability
             </CardTitle>
@@ -1335,9 +1465,11 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         <CardContent className="space-y-4">
           {/* Text Theme & Custom Text Color */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label className="text-xs font-semibold">Text Theme</Label>
-              <div className="flex gap-2">
+            <fieldset className="space-y-1.5">
+              <legend className="text-xs font-semibold leading-none">
+                Text Theme
+              </legend>
+              <div className="flex gap-2 pt-0.5">
                 {(["light", "dark"] as const).map(theme => {
                   const selected =
                     compositionStyling.textColor === theme &&
@@ -1348,20 +1480,21 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       type="button"
                       size="sm"
                       variant={selected ? "default" : "outline"}
+                      aria-pressed={selected}
                       onClick={() =>
                         onStylePatch({
                           textColor: theme,
                           customTextColor: undefined
                         })
                       }
-                      className="h-8 flex-1 capitalize text-xs"
+                      className="h-8 flex-1 text-xs capitalize"
                     >
                       {theme} Text
                     </Button>
                   )
                 })}
               </div>
-            </div>
+            </fieldset>
 
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
@@ -1375,7 +1508,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   <button
                     type="button"
                     onClick={() => onStyleChange("customTextColor", undefined)}
-                    className="text-primary text-[11px] hover:underline"
+                    className="text-primary ring-offset-background focus-visible:ring-ring rounded text-[11px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
                   >
                     Use Theme Default
                   </button>
@@ -1394,7 +1527,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   onChange={e =>
                     onStyleChange("customTextColor", e.target.value)
                   }
-                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                  className={COLOR_INPUT_CLASS}
                 />
                 <span className="text-muted-foreground font-mono text-xs">
                   {compositionStyling.customTextColor ||
@@ -1426,35 +1559,46 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       ctaTextColor: deriveReadableCtaTextColor(e.target.value)
                     })
                   }
-                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                  className={COLOR_INPUT_CLASS}
                 />
                 <span className="text-muted-foreground font-mono text-xs">
                   {compositionStyling.accentColor}
                 </span>
               </div>
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {accentSwatches.map(swatch => (
-                  <button
-                    key={swatch}
-                    type="button"
-                    aria-label={`Select accent color ${swatch}`}
-                    onClick={() =>
-                      onStylePatch({
-                        accentColor: swatch,
-                        ctaTextColor: deriveReadableCtaTextColor(swatch)
-                      })
-                    }
-                    className={cn(
-                      "size-5 rounded-full border transition-transform hover:scale-110",
+              <fieldset className="pt-1">
+                <legend className="sr-only">
+                  CTA &amp; Badge Accent Color Swatches
+                </legend>
+                <div className="flex flex-wrap gap-1.5">
+                  {accentSwatches.map(swatch => {
+                    const isSelected =
                       compositionStyling.accentColor.toLowerCase() ===
-                        swatch.toLowerCase()
-                        ? "ring-primary ring-2 ring-offset-1"
-                        : "border-black/20"
-                    )}
-                    style={{ backgroundColor: swatch }}
-                  />
-                ))}
-              </div>
+                      swatch.toLowerCase()
+                    return (
+                      <button
+                        key={swatch}
+                        type="button"
+                        aria-label={`Select accent color ${swatch}`}
+                        aria-pressed={isSelected}
+                        title={formatSwatchTitle(swatch)}
+                        onClick={() =>
+                          onStylePatch({
+                            accentColor: swatch,
+                            ctaTextColor: deriveReadableCtaTextColor(swatch)
+                          })
+                        }
+                        className={cn(
+                          "ring-offset-background focus-visible:ring-ring size-5 rounded-full border transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+                          isSelected
+                            ? "ring-primary ring-2 ring-offset-1"
+                            : "border-black/20"
+                        )}
+                        style={{ backgroundColor: swatch }}
+                      />
+                    )
+                  })}
+                </div>
+              </fieldset>
             </div>
 
             <div className="space-y-1.5">
@@ -1464,32 +1608,49 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               >
                 CTA & Badge Text Color
               </Label>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <input
                   id="compose-ctaTextColor"
                   type="color"
                   value={compositionStyling.ctaTextColor || "#FFFFFF"}
                   onChange={e => onStyleChange("ctaTextColor", e.target.value)}
-                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                  className={COLOR_INPUT_CLASS}
                 />
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onStyleChange("ctaTextColor", "#FFFFFF")}
-                  className="h-8 px-2.5 text-[11px]"
-                >
-                  White
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="outline"
-                  onClick={() => onStyleChange("ctaTextColor", "#111827")}
-                  className="h-8 px-2.5 text-[11px]"
-                >
-                  Dark
-                </Button>
+                <fieldset>
+                  <legend className="sr-only">
+                    CTA &amp; Badge Text Color Presets
+                  </legend>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-pressed={
+                        (
+                          compositionStyling.ctaTextColor || "#FFFFFF"
+                        ).toUpperCase() === "#FFFFFF"
+                      }
+                      onClick={() => onStyleChange("ctaTextColor", "#FFFFFF")}
+                      className="h-8 px-2.5 text-[11px]"
+                    >
+                      White
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      aria-pressed={
+                        (
+                          compositionStyling.ctaTextColor || "#FFFFFF"
+                        ).toUpperCase() === "#111827"
+                      }
+                      onClick={() => onStyleChange("ctaTextColor", "#111827")}
+                      className="h-8 px-2.5 text-[11px]"
+                    >
+                      Dark
+                    </Button>
+                  </div>
+                </fieldset>
               </div>
             </div>
           </div>
@@ -1509,7 +1670,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   type="color"
                   value={compositionStyling.primaryColor}
                   onChange={e => onStyleChange("primaryColor", e.target.value)}
-                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                  className={COLOR_INPUT_CLASS}
                 />
                 <span className="text-muted-foreground font-mono text-xs">
                   {compositionStyling.primaryColor}
@@ -1538,10 +1699,15 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 max={0.95}
                 step={0.05}
                 value={currentOverlayOpacity ?? 0.78}
+                aria-valuetext={
+                  currentOverlayOpacity !== undefined
+                    ? `${Math.round(currentOverlayOpacity * 100)}%`
+                    : "Auto"
+                }
                 onChange={e =>
                   onStyleChange("overlayOpacity", Number(e.target.value))
                 }
-                className="w-full accent-primary"
+                className={RANGE_SLIDER_CLASS}
               />
             </div>
 
@@ -1564,17 +1730,21 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 max={1.2}
                 step={0.05}
                 value={currentFontScale}
+                aria-valuetext={`${Math.round(currentFontScale * 100)}%`}
                 onChange={e =>
                   onStyleChange("fontScale", Number(e.target.value))
                 }
-                className="w-full accent-primary"
+                className={RANGE_SLIDER_CLASS}
               />
             </div>
           </div>
 
           {/* Solid Background Color Override */}
           <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium">
+            <label
+              htmlFor="compose-useSolidBackground"
+              className="flex cursor-pointer items-center gap-2 text-xs font-medium"
+            >
               <input
                 id="compose-useSolidBackground"
                 type="checkbox"
@@ -1582,7 +1752,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 onChange={e =>
                   onStyleChange("useSolidBackground", e.target.checked)
                 }
-                className="size-3.5 rounded"
+                className={CHECKBOX_CLASS}
               />
               Use Solid Background Color instead of AI Scene
             </label>
@@ -1601,7 +1771,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   onChange={e =>
                     onStyleChange("backgroundColor", e.target.value)
                   }
-                  className="border-input h-8 w-10 cursor-pointer rounded border bg-transparent p-0.5"
+                  className={COLOR_INPUT_CLASS}
                 />
                 <span className="text-muted-foreground font-mono text-xs">
                   {compositionStyling.backgroundColor || "#0F172A"}
@@ -1615,7 +1785,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               role="status"
               className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300"
             >
-              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <IconAlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
               <span>{contrastWarning}</span>
             </div>
           )}
@@ -1678,11 +1851,16 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 max={1.0}
                 step={0.02}
                 value={exportQuality}
+                aria-valuetext={
+                  exportFormat === "png"
+                    ? "Lossless (100%)"
+                    : `${Math.round(exportQuality * 100)}%`
+                }
                 disabled={exportFormat === "png"}
                 onChange={e =>
                   onExportQualityChange(Number(e.target.value))
                 }
-                className="w-full accent-primary disabled:opacity-50"
+                className={RANGE_SLIDER_CLASS}
               />
             </div>
           </div>
@@ -1692,7 +1870,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               role="alert"
               className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
             >
-              <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+              <IconAlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
               <div>
                 <p className="font-semibold">Export Failed</p>
                 <p className="text-muted-foreground mt-0.5">{exportError}</p>
@@ -1706,7 +1887,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               className="flex items-center justify-between gap-2 rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-xs text-green-700 dark:text-green-300"
             >
               <div className="flex items-center gap-2">
-                <IconCheck className="size-4 shrink-0" />
+                <IconCheck aria-hidden="true" className="size-4 shrink-0" />
                 <span>
                   Downloaded{" "}
                   <strong className="font-mono">
@@ -1727,7 +1908,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               size="sm"
               onClick={onPrevStep}
             >
-              <IconArrowLeft className="mr-1.5 size-3.5" />
+              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
               Back to Background Generation
             </Button>
             <div className="flex flex-wrap items-center gap-2">
@@ -1744,7 +1925,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     onClick={() => onExportAllVariations()}
                     className="gap-2"
                   >
-                    <IconDownload className="size-4" />
+                    <IconDownload aria-hidden="true" className="size-4" />
                     Export All ({variations.length})
                   </Button>
                 )}
@@ -1761,12 +1942,15 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               >
                 {isExporting ? (
                   <>
-                    <IconLoader2 className="size-4 animate-spin" />
+                    <IconLoader2
+                      aria-hidden="true"
+                      className="size-4 animate-spin"
+                    />
                     Rendering & Exporting...
                   </>
                 ) : (
                   <>
-                    <IconDownload className="size-4" />
+                    <IconDownload aria-hidden="true" className="size-4" />
                     Export & Download Advertisement
                   </>
                 )}
