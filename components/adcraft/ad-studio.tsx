@@ -1,6 +1,14 @@
 "use client"
 
-import React, { FC, useCallback, useContext, useEffect, useRef } from "react"
+import React, {
+  FC,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useRef,
+  useState
+} from "react"
 import { useRouter } from "next/navigation"
 import { ChatbotUIContext } from "@/context/context"
 import {
@@ -157,11 +165,10 @@ export const AdStudio: FC<AdStudioProps> = ({
   )
 
   const studioScrollRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    if (studioScrollRef.current) {
-      studioScrollRef.current.scrollTop = 0
-    }
-  }, [currentStep])
+  const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
+  const previousStepRef = useRef<number>(currentStep)
+  const [stepAnnouncement, setStepAnnouncement] = useState<string>("")
+  const stepSectionIdPrefix = useId()
 
   const currentFormat = AD_FORMATS[config.format]
   const isLandscape = config.format === "landscape"
@@ -226,6 +233,29 @@ export const AdStudio: FC<AdStudioProps> = ({
       badge: lastExportResult ? "Exported" : currentStep === 4 ? "Editing" : undefined
     }
   ]
+
+  const activeStep =
+    steps.find(step => step.number === currentStep) ?? steps[0]
+  const activeStepHeadingId = `${stepSectionIdPrefix}-step-${activeStep.number}-heading`
+  const activeStepNumber = activeStep.number
+  const activeStepTitle = activeStep.title
+  const totalSteps = steps.length
+
+  useEffect(() => {
+    if (studioScrollRef.current) {
+      studioScrollRef.current.scrollTop = 0
+    }
+
+    if (previousStepRef.current === currentStep) {
+      return
+    }
+    previousStepRef.current = currentStep
+
+    setStepAnnouncement(
+      `Step ${activeStepNumber} of ${totalSteps}: ${activeStepTitle}`
+    )
+    stepHeadingRef.current?.focus()
+  }, [currentStep, activeStepNumber, activeStepTitle, totalSteps])
 
   return (
     <div
@@ -349,6 +379,16 @@ export const AdStudio: FC<AdStudioProps> = ({
         </div>
       </nav>
 
+      <div
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        data-testid="ad-studio-step-announcement"
+        className="sr-only"
+      >
+        {stepAnnouncement}
+      </div>
+
       {showNavigationAlert && (
         <div
           role="alert"
@@ -377,7 +417,20 @@ export const AdStudio: FC<AdStudioProps> = ({
       {/* Main Studio Two-Column Grid */}
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
         {/* Left Column: Active Step Content (7 cols) */}
-        <div className="min-w-0 lg:col-span-7">
+        <section
+          aria-labelledby={activeStepHeadingId}
+          className="min-w-0 lg:col-span-7"
+        >
+          <div className="mb-4">
+            <h2
+              ref={stepHeadingRef}
+              id={activeStepHeadingId}
+              tabIndex={-1}
+              className="ring-offset-background focus-visible:ring-ring inline-block scroll-mt-6 rounded-sm text-lg font-semibold tracking-tight focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+            >
+              Step {activeStep.number}: {activeStep.title}
+            </h2>
+          </div>
           {currentStep === 1 && (
             <AdStudioConfigStep
               config={config}
@@ -502,7 +555,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onPrevStep={handlePrevStep}
             />
           )}
-        </div>
+        </section>
 
         {/* Right Column: Live Creative Frame Preview (5 cols) */}
         <div className="min-w-0 lg:col-span-5">
