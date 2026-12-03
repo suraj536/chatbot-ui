@@ -103,6 +103,15 @@ function isStep2FocusableElement(
   return !maybeDisableable.disabled
 }
 
+function focusWithoutScroll(el: HTMLElement | null) {
+  if (!el) return
+  try {
+    el.focus({ preventScroll: true })
+  } catch {
+    el.focus()
+  }
+}
+
 export interface AdStudioCopyStepProps {
   workspaceId: string
   config: AdStudioConfig
@@ -155,7 +164,9 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null)
   const errorBannerRef = useRef<HTMLDivElement | null>(null)
+  const retryButtonRef = useRef<HTMLButtonElement | null>(null)
   const lastHandledAttemptRef = useRef<number>(0)
+  const prevIsGeneratingCopyRef = useRef<boolean>(isGeneratingCopy)
 
   useEffect(() => {
     if (validationAttemptCount <= 0) return
@@ -177,6 +188,34 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
       errorBannerRef.current.focus()
     }
   }, [copyFieldErrors, copyGenerationError, validationAttemptCount])
+
+  useEffect(() => {
+    const wasGenerating = prevIsGeneratingCopyRef.current
+    prevIsGeneratingCopyRef.current = isGeneratingCopy
+
+    if (!wasGenerating || isGeneratingCopy) {
+      return
+    }
+
+    const isGenerationApiError =
+      Boolean(copyGenerationError) &&
+      (Boolean(copyGenerationErrorDetails) ||
+        Object.keys(copyFieldErrors).length === 0)
+
+    if (!isGenerationApiError) {
+      return
+    }
+
+    const focusTarget = isStep2FocusableElement(retryButtonRef.current)
+      ? retryButtonRef.current
+      : errorBannerRef.current
+    focusWithoutScroll(focusTarget)
+  }, [
+    copyFieldErrors,
+    copyGenerationError,
+    copyGenerationErrorDetails,
+    isGeneratingCopy
+  ])
 
   const headlineError = copyFieldErrors.headline
   const primaryTextError = copyFieldErrors.primaryText
@@ -286,13 +325,14 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           {!isPureFieldValidationError && (
             <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Button
+                ref={retryButtonRef}
                 type="button"
                 size="sm"
                 variant="outline"
                 onClick={() => onGenerateCopy()}
                 className="bg-background text-foreground h-7 text-[11px]"
               >
-                <IconRefresh className="mr-1 size-3" />
+                <IconRefresh aria-hidden="true" className="mr-1 size-3" />
                 Retry {activeProvider === "gemini" ? "Gemini" : activeProvider === "cloudflare" ? "Cloudflare AI" : "Template"}
               </Button>
               {activeProvider !== "gemini" ? (
@@ -461,9 +501,20 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   if (isGeneratingCopy) {
     return (
       <Card className="border-primary/20 shadow-xs">
+        <div
+          role="status"
+          aria-live="polite"
+          aria-atomic="true"
+          data-testid="copy-generation-loading-status"
+          className="sr-only"
+        >
+          {activeProvider === "template"
+            ? "Building template advertising copy draft..."
+            : `Generating advertising copy with ${providerDisplayName}...`}
+        </div>
         <CardHeader className="text-center">
           <div className="mx-auto mb-3 flex size-14 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <IconLoader2 className="size-7 animate-spin" />
+            <IconLoader2 aria-hidden="true" className="size-7 animate-spin" />
           </div>
           <CardTitle className="text-xl">
             {activeProvider === "template"

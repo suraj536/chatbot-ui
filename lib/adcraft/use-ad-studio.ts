@@ -1140,14 +1140,19 @@ export function useAdStudio(
     })
   }, [])
 
-  const validateStep1 = useCallback((): boolean => {
-    const { valid, errors } = validateConfigStep1(config)
+  const runStep1Validation = useCallback(() => {
+    const result = validateConfigStep1(config)
     setValidationErrors(prev => ({
       ...prev,
-      ...errors
+      ...result.errors
     }))
-    return valid
+    return result
   }, [config])
+
+  const validateStep1 = useCallback(
+    (): boolean => runStep1Validation().valid,
+    [runStep1Validation]
+  )
 
   const clearCopyErrorState = useCallback(() => {
     setCopyGenerationError(null)
@@ -1179,8 +1184,15 @@ export function useAdStudio(
         return false
       }
 
-      const isStep1Valid = validateStep1()
-      if (!isStep1Valid) {
+      const step1Result = runStep1Validation()
+      if (!step1Result.valid) {
+        const firstStep1Error =
+          Object.values(step1Result.errors)[0] ||
+          "Please fix required Step 1 fields."
+        clearCopyErrorState()
+        setNavigationError(
+          `Complete required Step 1 configuration before generating ad copy: ${firstStep1Error}`
+        )
         return false
       }
 
@@ -1539,8 +1551,8 @@ export function useAdStudio(
       copyModel,
       copyProvider,
       resolveProviderDefaultModel,
-      updateActiveVariation,
-      validateStep1
+      runStep1Validation,
+      updateActiveVariation
     ]
   )
 

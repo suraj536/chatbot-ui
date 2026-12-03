@@ -174,6 +174,7 @@ export const AdStudio: FC<AdStudioProps> = ({
   const navigationAlertRef = useRef<HTMLDivElement | null>(null)
   const previousStepRef = useRef<number>(currentStep)
   const prevValidationAnnouncementSeqRef = useRef<number>(0)
+  const prevCopyGenerateAttemptSeqRef = useRef<number>(0)
   const [stepAnnouncement, setStepAnnouncement] = useState<{
     text: string
     seq: number
@@ -185,6 +186,8 @@ export const AdStudio: FC<AdStudioProps> = ({
   const [step3ValidationAttempt, setStep3ValidationAttempt] =
     useState<number>(0)
   const [validationAnnouncementSeq, setValidationAnnouncementSeq] =
+    useState<number>(0)
+  const [copyGenerateAttemptSeq, setCopyGenerateAttemptSeq] =
     useState<number>(0)
   const stepSectionIdPrefix = useId()
 
@@ -205,6 +208,23 @@ export const AdStudio: FC<AdStudioProps> = ({
     }
     return moved
   }, [handleNextStep])
+
+  const handleStep2GenerateCopy = useCallback(
+    async (override?: {
+      provider?: CopyProvider
+      model?: SupportedCopyModel
+    }) => {
+      if (isGeneratingCopy) {
+        return false
+      }
+      const ok = await handleGenerateCopy(workspaceId, override)
+      if (!ok) {
+        setCopyGenerateAttemptSeq(prev => prev + 1)
+      }
+      return ok
+    },
+    [handleGenerateCopy, isGeneratingCopy, workspaceId]
+  )
 
   const handleStep3Continue = useCallback(() => {
     const moved = handleNextStep()
@@ -255,6 +275,13 @@ export const AdStudio: FC<AdStudioProps> = ({
     Boolean(navigationError) &&
     !(currentStep === 2 && navigationError === copyGenerationError) &&
     !(currentStep === 3 && navigationError === visualGenerationError)
+  const navigationAlertTitle =
+    currentStep === 2 &&
+    navigationError?.startsWith(
+      "Complete required Step 1 configuration before generating ad copy:"
+    )
+      ? "Cannot Generate Ad Copy"
+      : "Cannot Change Studio Step"
 
   const steps = [
     {
@@ -374,6 +401,13 @@ export const AdStudio: FC<AdStudioProps> = ({
     ) {
       navigationAlertRef.current?.focus()
     } else if (
+      currentStep === 2 &&
+      !hasStep2FieldErrors &&
+      showNavigationAlert &&
+      navigationError !== copyGenerationError
+    ) {
+      navigationAlertRef.current?.focus()
+    } else if (
       currentStep === 3 &&
       !hasStep3FieldErrors &&
       showNavigationAlert &&
@@ -391,6 +425,46 @@ export const AdStudio: FC<AdStudioProps> = ({
     validationAnnouncementSeq,
     visualFieldErrors,
     visualGenerationError
+  ])
+
+  useEffect(() => {
+    if (
+      copyGenerateAttemptSeq <= 0 ||
+      copyGenerateAttemptSeq === prevCopyGenerateAttemptSeqRef.current
+    ) {
+      return
+    }
+    prevCopyGenerateAttemptSeqRef.current = copyGenerateAttemptSeq
+
+    const isStep1PrerequisiteError =
+      currentStep === 2 &&
+      showNavigationAlert &&
+      Boolean(navigationError) &&
+      !copyGenerationError &&
+      Object.keys(copyFieldErrors).length === 0 &&
+      Object.keys(validationErrors).length > 0
+
+    if (!isStep1PrerequisiteError) {
+      return
+    }
+
+    setStepAnnouncement(prev => ({
+      text: `Step ${currentStep} validation error: ${navigationError}`,
+      seq: prev.seq + 1
+    }))
+    try {
+      navigationAlertRef.current?.focus({ preventScroll: true })
+    } catch {
+      navigationAlertRef.current?.focus()
+    }
+  }, [
+    copyFieldErrors,
+    copyGenerateAttemptSeq,
+    copyGenerationError,
+    currentStep,
+    navigationError,
+    showNavigationAlert,
+    validationErrors
   ])
 
   return (
@@ -547,7 +621,7 @@ export const AdStudio: FC<AdStudioProps> = ({
           <div className="flex items-start gap-2.5">
             <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
             <div>
-              <p className="font-semibold">Cannot Change Studio Step</p>
+              <p className="font-semibold">{navigationAlertTitle}</p>
               <p className="text-muted-foreground mt-0.5">{navigationError}</p>
             </div>
           </div>
@@ -617,7 +691,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onCopyFieldChange={handleCopyFieldChange}
               onSelectHeadlineAlternative={handleSelectHeadlineAlternative}
               onSelectCopyAlternative={handleSelectCopyAlternative}
-              onGenerateCopy={override => handleGenerateCopy(workspaceId, override)}
+              onGenerateCopy={handleStep2GenerateCopy}
               onPrevStep={handlePrevStep}
               onNextStep={handleStep2Continue}
             />
