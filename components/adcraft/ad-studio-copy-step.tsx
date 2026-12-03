@@ -125,6 +125,9 @@ export interface AdStudioCopyStepProps {
   copyGenerationErrorDetails?: CopyGenerationErrorDetails | null
   copyFieldErrors?: Record<string, string>
   validationAttemptCount?: number
+  recoveryFieldKey?: string | null
+  onValidationFocusFallback?: () => void
+  onValidationFocusResolved?: () => void
   isCopyStale: boolean
   onCopyProviderChange?: (provider: CopyProvider) => void
   onCopyModelChange?: (model: SupportedCopyModel) => void
@@ -152,6 +155,9 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   copyGenerationErrorDetails,
   copyFieldErrors = {},
   validationAttemptCount = 0,
+  recoveryFieldKey,
+  onValidationFocusFallback,
+  onValidationFocusResolved,
   isCopyStale,
   onCopyProviderChange,
   onCopyModelChange,
@@ -173,21 +179,38 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     if (validationAttemptCount === lastHandledAttemptRef.current) return
     lastHandledAttemptRef.current = validationAttemptCount
 
-    const firstInvalid = STEP2_DOM_FIELD_ORDER.find(entry =>
-      Boolean(copyFieldErrors[entry.key])
-    )
-    if (firstInvalid) {
-      const targetEl = document.getElementById(firstInvalid.elementId)
+    const targetEntry = recoveryFieldKey
+      ? STEP2_DOM_FIELD_ORDER.find(
+          entry =>
+            entry.key === recoveryFieldKey &&
+            Boolean(copyFieldErrors[entry.key])
+        )
+      : STEP2_DOM_FIELD_ORDER.find(entry => Boolean(copyFieldErrors[entry.key]))
+
+    if (targetEntry) {
+      const targetEl = document.getElementById(targetEntry.elementId)
       if (isStep2FocusableElement(targetEl)) {
         targetEl.focus()
+        onValidationFocusResolved?.()
         return
       }
     }
 
-    if (!firstInvalid && copyGenerationError && errorBannerRef.current) {
+    if (copyGenerationError && isStep2FocusableElement(errorBannerRef.current)) {
       errorBannerRef.current.focus()
+      onValidationFocusResolved?.()
+      return
     }
-  }, [copyFieldErrors, copyGenerationError, validationAttemptCount])
+
+    onValidationFocusFallback?.()
+  }, [
+    copyFieldErrors,
+    copyGenerationError,
+    onValidationFocusFallback,
+    onValidationFocusResolved,
+    recoveryFieldKey,
+    validationAttemptCount
+  ])
 
   useEffect(() => {
     const wasGenerating = prevIsGeneratingCopyRef.current

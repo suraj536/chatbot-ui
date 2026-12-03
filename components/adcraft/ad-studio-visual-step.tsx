@@ -143,6 +143,9 @@ export interface AdStudioVisualStepProps {
   visualGenerationError: string | null
   visualFieldErrors: Record<string, string>
   validationAttemptCount?: number
+  recoveryFieldKey?: string | null
+  onValidationFocusFallback?: () => void
+  onValidationFocusResolved?: () => void
   isVisualPromptStale: boolean
   isVisualFormatStale: boolean
   isVisualStale: boolean
@@ -173,6 +176,9 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   visualGenerationError,
   visualFieldErrors,
   validationAttemptCount = 0,
+  recoveryFieldKey,
+  onValidationFocusFallback,
+  onValidationFocusResolved,
   isVisualPromptStale,
   isVisualFormatStale,
   isVisualStale,
@@ -195,6 +201,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const errorBannerRef = useRef<HTMLDivElement | null>(null)
   const lastHandledAttemptRef = useRef<number>(0)
+  const pendingFocusTargetRef = useRef<Step3ValidationTarget | null>(null)
 
   useEffect(() => {
     isMountedRef.current = true
@@ -262,26 +269,81 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
     if (validationAttemptCount === lastHandledAttemptRef.current) return
     lastHandledAttemptRef.current = validationAttemptCount
 
-    const firstInvalid = STEP3_DOM_FIELD_ORDER.find(entry => {
-      if (entry.inAdvancedPanel && !supportsAdvancedControls) return false
-      return Boolean(visualFieldErrors[entry.key])
-    })
+    const targetEntry = recoveryFieldKey
+      ? STEP3_DOM_FIELD_ORDER.find(entry => {
+          if (entry.inAdvancedPanel && !supportsAdvancedControls) return false
+          return (
+            entry.key === recoveryFieldKey &&
+            Boolean(visualFieldErrors[entry.key])
+          )
+        })
+      : STEP3_DOM_FIELD_ORDER.find(entry => {
+          if (entry.inAdvancedPanel && !supportsAdvancedControls) return false
+          return Boolean(visualFieldErrors[entry.key])
+        })
 
-    if (firstInvalid && (!firstInvalid.inAdvancedPanel || isAdvancedExpanded)) {
-      const targetEl = document.getElementById(firstInvalid.elementId)
+    if (targetEntry) {
+      if (targetEntry.inAdvancedPanel && !isAdvancedExpanded) {
+        pendingFocusTargetRef.current = targetEntry
+        setShowAdvanced(true)
+        return
+      }
+      pendingFocusTargetRef.current = null
+      const targetEl = document.getElementById(targetEntry.elementId)
       if (isStep3FocusableElement(targetEl)) {
         targetEl.focus()
+        onValidationFocusResolved?.()
         return
       }
     }
 
-    if (!firstInvalid && visualGenerationError && errorBannerRef.current) {
+    pendingFocusTargetRef.current = null
+    if (
+      visualGenerationError &&
+      isStep3FocusableElement(errorBannerRef.current)
+    ) {
       errorBannerRef.current.focus()
+      onValidationFocusResolved?.()
+      return
     }
+
+    onValidationFocusFallback?.()
   }, [
     isAdvancedExpanded,
+    onValidationFocusFallback,
+    onValidationFocusResolved,
+    recoveryFieldKey,
     supportsAdvancedControls,
     validationAttemptCount,
+    visualFieldErrors,
+    visualGenerationError
+  ])
+
+  useEffect(() => {
+    const pending = pendingFocusTargetRef.current
+    if (!pending || !isAdvancedExpanded) return
+    pendingFocusTargetRef.current = null
+    if (visualFieldErrors[pending.key]) {
+      const targetEl = document.getElementById(pending.elementId)
+      if (isStep3FocusableElement(targetEl)) {
+        targetEl.focus()
+        onValidationFocusResolved?.()
+        return
+      }
+    }
+    if (
+      visualGenerationError &&
+      isStep3FocusableElement(errorBannerRef.current)
+    ) {
+      errorBannerRef.current.focus()
+      onValidationFocusResolved?.()
+      return
+    }
+    onValidationFocusFallback?.()
+  }, [
+    isAdvancedExpanded,
+    onValidationFocusFallback,
+    onValidationFocusResolved,
     visualFieldErrors,
     visualGenerationError
   ])

@@ -228,10 +228,7 @@ describe("Phase 5.5 Step 8C.3A — Navigation Blocker Ownership & Recovery Actio
       })
     ).toBeTruthy()
     expect(document.activeElement).toBe(
-      studio.getByRole("heading", {
-        level: 2,
-        name: "Step 1: Configuration & Assets"
-      })
+      studio.getByLabelText(/Product Name/i)
     )
     expect(studio.queryByText("Cannot Change Studio Step")).toBeNull()
     expect(
@@ -292,7 +289,8 @@ describe("Phase 5.5 Step 8C.3A — Navigation Blocker Ownership & Recovery Actio
       level: 2,
       name: "Step 2: Ad Copy Generation"
     })
-    expect(document.activeElement).toBe(step2Heading)
+    expect(step2Heading).toBeTruthy()
+    expect(document.activeElement).toBe(studio.getByLabelText(/Headline/i))
     expect(studio.queryByText("Cannot Change Studio Step")).toBeNull()
     expect(
       (studio.getByLabelText(/Headline/i) as HTMLInputElement).getAttribute(

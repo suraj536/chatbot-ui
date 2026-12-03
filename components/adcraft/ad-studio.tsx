@@ -182,6 +182,15 @@ export const AdStudio: FC<AdStudioProps> = ({
   const previousStepRef = useRef<number>(currentStep)
   const prevValidationAnnouncementSeqRef = useRef<number>(0)
   const prevCopyGenerateAttemptSeqRef = useRef<number>(0)
+  const pendingRecoveryRef = useRef<{
+    owningStep: 1 | 2 | 3 | 4
+    fieldKey?: string
+    message: string
+  } | null>(null)
+  const [activeRecoveryTarget, setActiveRecoveryTarget] = useState<{
+    owningStep: 1 | 2 | 3 | 4
+    fieldKey?: string
+  } | null>(null)
   const [stepAnnouncement, setStepAnnouncement] = useState<{
     text: string
     seq: number
@@ -198,23 +207,39 @@ export const AdStudio: FC<AdStudioProps> = ({
     useState<number>(0)
   const stepSectionIdPrefix = useId()
 
+  const clearPendingRecovery = useCallback(() => {
+    pendingRecoveryRef.current = null
+    setActiveRecoveryTarget(null)
+  }, [])
+
+  const handleRecoveryFocusFallback = useCallback(() => {
+    stepHeadingRef.current?.focus()
+    setActiveRecoveryTarget(null)
+  }, [])
+
+  const handleRecoveryFocusResolved = useCallback(() => {
+    setActiveRecoveryTarget(null)
+  }, [])
+
   const handleStep1Continue = useCallback(() => {
+    clearPendingRecovery()
     const moved = handleNextStep()
     if (!moved) {
       setStep1ValidationAttempt(prev => prev + 1)
       setValidationAnnouncementSeq(prev => prev + 1)
     }
     return moved
-  }, [handleNextStep])
+  }, [clearPendingRecovery, handleNextStep])
 
   const handleStep2Continue = useCallback(() => {
+    clearPendingRecovery()
     const moved = handleNextStep()
     if (!moved) {
       setStep2ValidationAttempt(prev => prev + 1)
       setValidationAnnouncementSeq(prev => prev + 1)
     }
     return moved
-  }, [handleNextStep])
+  }, [clearPendingRecovery, handleNextStep])
 
   const handleStep2GenerateCopy = useCallback(
     async (override?: {
@@ -224,25 +249,28 @@ export const AdStudio: FC<AdStudioProps> = ({
       if (isGeneratingCopy) {
         return false
       }
+      clearPendingRecovery()
       const ok = await handleGenerateCopy(workspaceId, override)
       if (!ok) {
         setCopyGenerateAttemptSeq(prev => prev + 1)
       }
       return ok
     },
-    [handleGenerateCopy, isGeneratingCopy, workspaceId]
+    [clearPendingRecovery, handleGenerateCopy, isGeneratingCopy, workspaceId]
   )
 
   const handleStep3Continue = useCallback(() => {
+    clearPendingRecovery()
     const moved = handleNextStep()
     if (!moved) {
       setStep3ValidationAttempt(prev => prev + 1)
       setValidationAnnouncementSeq(prev => prev + 1)
     }
     return moved
-  }, [handleNextStep])
+  }, [clearPendingRecovery, handleNextStep])
 
   const handleStep3GenerateVisual = useCallback(async () => {
+    clearPendingRecovery()
     const preValidation = validateConfigStep3({
       backgroundPrompt: editableCopy.backgroundPrompt,
       visualProvider,
@@ -261,6 +289,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     return ok
   }, [
     clearNavigationError,
+    clearPendingRecovery,
     editableCopy.backgroundPrompt,
     handleGenerateVisual,
     isGeneratingVisual,
@@ -284,44 +313,65 @@ export const AdStudio: FC<AdStudioProps> = ({
     !(currentStep === 3 && navigationError === visualGenerationError)
   const activeNavigationBlocker =
     showNavigationAlert &&
-    navigationBlocker &&
-    navigationBlocker.message === navigationError
+      navigationBlocker &&
+      navigationBlocker.message === navigationError
       ? navigationBlocker
       : null
   const recoveryTargetStep =
     activeNavigationBlocker &&
-    activeNavigationBlocker.owningStep !== currentStep
+      activeNavigationBlocker.owningStep !== currentStep
       ? activeNavigationBlocker.owningStep
       : null
   const blockerBelongsToAnotherStep = recoveryTargetStep !== null
   const navigationAlertTitle =
     activeNavigationBlocker?.source === "copy-prerequisite" ||
-    ((currentStep === 2 || currentStep === 4) &&
-      navigationError?.startsWith(
-        "Complete required Step 1 configuration before generating ad copy:"
-      ))
+      ((currentStep === 2 || currentStep === 4) &&
+        navigationError?.startsWith(
+          "Complete required Step 1 configuration before generating ad copy:"
+        ))
       ? "Cannot Generate Ad Copy"
       : "Cannot Change Studio Step"
   const step4VariationCopyError =
     copyGenerationError &&
-    !(
-      (Object.keys(copyFieldErrors).length > 0 &&
-        !copyGenerationErrorDetails) ||
-      (navigationBlocker?.source === "navigation" &&
-        navigationBlocker.message === copyGenerationError)
-    )
+      !(
+        (Object.keys(copyFieldErrors).length > 0 &&
+          !copyGenerationErrorDetails) ||
+        (navigationBlocker?.source === "navigation" &&
+          navigationBlocker.message === copyGenerationError)
+      )
       ? copyGenerationError
       : null
 
   const handleRecoverToOwningStep = useCallback(() => {
-    if (recoveryTargetStep === null) {
+    if (recoveryTargetStep === null || !activeNavigationBlocker) {
       return
+    }
+    pendingRecoveryRef.current = {
+      owningStep: recoveryTargetStep,
+      fieldKey: activeNavigationBlocker.fieldKey,
+      message: activeNavigationBlocker.message
     }
     const moved = goToStep(recoveryTargetStep)
     if (!moved) {
+      clearPendingRecovery()
       setValidationAnnouncementSeq(prev => prev + 1)
     }
-  }, [goToStep, recoveryTargetStep])
+  }, [
+    activeNavigationBlocker,
+    clearPendingRecovery,
+    goToStep,
+    recoveryTargetStep
+  ])
+
+  const handlePrevStepWithRecoveryClear = useCallback(() => {
+    clearPendingRecovery()
+    handlePrevStep()
+  }, [clearPendingRecovery, handlePrevStep])
+
+  const handleClearNavigationError = useCallback(() => {
+    clearPendingRecovery()
+    clearNavigationError()
+  }, [clearNavigationError, clearPendingRecovery])
 
   const steps = [
     {
@@ -391,6 +441,38 @@ export const AdStudio: FC<AdStudioProps> = ({
       return
     }
     previousStepRef.current = currentStep
+    const pendingRecovery =
+      pendingRecoveryRef.current?.owningStep === currentStep
+        ? pendingRecoveryRef.current
+        : null
+    pendingRecoveryRef.current = null
+
+    if (pendingRecovery) {
+      setStep1ValidationAttempt(prev =>
+        pendingRecovery.owningStep === 1 ? prev + 1 : 0
+      )
+      setStep2ValidationAttempt(prev =>
+        pendingRecovery.owningStep === 2 ? prev + 1 : 0
+      )
+      setStep3ValidationAttempt(prev =>
+        pendingRecovery.owningStep === 3 ? prev + 1 : 0
+      )
+      setActiveRecoveryTarget({
+        owningStep: pendingRecovery.owningStep,
+        fieldKey: pendingRecovery.fieldKey
+      })
+      setStepAnnouncement(prev => ({
+        text: `Step ${activeStepNumber} of ${totalSteps}: ${activeStepTitle}. ${pendingRecovery.message}`,
+        seq: prev.seq + 1
+      }))
+      if (pendingRecovery.owningStep === 4) {
+        stepHeadingRef.current?.focus()
+        setActiveRecoveryTarget(null)
+      }
+      return
+    }
+
+    setActiveRecoveryTarget(null)
     setStep1ValidationAttempt(0)
     setStep2ValidationAttempt(0)
     setStep3ValidationAttempt(0)
@@ -590,6 +672,7 @@ export const AdStudio: FC<AdStudioProps> = ({
                 aria-current={isCurrent ? "step" : undefined}
                 onClick={() => {
                   if (isNavigable) {
+                    clearPendingRecovery()
                     const moved = goToStep(step.number)
                     if (!moved) {
                       if (currentStep === 1) {
@@ -608,13 +691,13 @@ export const AdStudio: FC<AdStudioProps> = ({
                   isCurrent && "border-primary bg-primary/5 shadow-sm",
                   isCompleted && "border-border bg-muted/20 hover:border-primary/40 cursor-pointer",
                   !isCurrent &&
-                    !isCompleted &&
-                    isNavigable &&
-                    "border-border/60 bg-muted/10 hover:border-primary/40 cursor-pointer",
+                  !isCompleted &&
+                  isNavigable &&
+                  "border-border/60 bg-muted/10 hover:border-primary/40 cursor-pointer",
                   !isCurrent &&
-                    !isCompleted &&
-                    !isNavigable &&
-                    "border-border/60 bg-muted/10"
+                  !isCompleted &&
+                  !isNavigable &&
+                  "border-border/60 bg-muted/10"
                 )}
               >
                 <div
@@ -695,7 +778,7 @@ export const AdStudio: FC<AdStudioProps> = ({
             type="button"
             variant="ghost"
             size="icon"
-            onClick={clearNavigationError}
+            onClick={handleClearNavigationError}
             aria-label="Dismiss navigation error"
             className="text-destructive hover:bg-destructive/15 size-6 shrink-0"
           >
@@ -730,6 +813,21 @@ export const AdStudio: FC<AdStudioProps> = ({
               validationAttemptCount={
                 blockerBelongsToAnotherStep ? 0 : step1ValidationAttempt
               }
+              recoveryFieldKey={
+                activeRecoveryTarget?.owningStep === 1
+                  ? activeRecoveryTarget.fieldKey ?? null
+                  : undefined
+              }
+              onValidationFocusFallback={
+                activeRecoveryTarget?.owningStep === 1
+                  ? handleRecoveryFocusFallback
+                  : undefined
+              }
+              onValidationFocusResolved={
+                activeRecoveryTarget?.owningStep === 1
+                  ? handleRecoveryFocusResolved
+                  : undefined
+              }
               onConfigChange={handleConfigChange}
               onProductImageSelect={handleProductImageSelect}
               onProductImageRemove={handleProductImageRemove}
@@ -755,6 +853,21 @@ export const AdStudio: FC<AdStudioProps> = ({
               validationAttemptCount={
                 blockerBelongsToAnotherStep ? 0 : step2ValidationAttempt
               }
+              recoveryFieldKey={
+                activeRecoveryTarget?.owningStep === 2
+                  ? activeRecoveryTarget.fieldKey ?? null
+                  : undefined
+              }
+              onValidationFocusFallback={
+                activeRecoveryTarget?.owningStep === 2
+                  ? handleRecoveryFocusFallback
+                  : undefined
+              }
+              onValidationFocusResolved={
+                activeRecoveryTarget?.owningStep === 2
+                  ? handleRecoveryFocusResolved
+                  : undefined
+              }
               isCopyStale={isCopyStale}
               onCopyProviderChange={handleCopyProviderChange}
               onCopyModelChange={handleCopyModelChange}
@@ -762,7 +875,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onSelectHeadlineAlternative={handleSelectHeadlineAlternative}
               onSelectCopyAlternative={handleSelectCopyAlternative}
               onGenerateCopy={handleStep2GenerateCopy}
-              onPrevStep={handlePrevStep}
+              onPrevStep={handlePrevStepWithRecoveryClear}
               onNextStep={handleStep2Continue}
             />
           )}
@@ -784,6 +897,21 @@ export const AdStudio: FC<AdStudioProps> = ({
               validationAttemptCount={
                 blockerBelongsToAnotherStep ? 0 : step3ValidationAttempt
               }
+              recoveryFieldKey={
+                activeRecoveryTarget?.owningStep === 3
+                  ? activeRecoveryTarget.fieldKey ?? null
+                  : undefined
+              }
+              onValidationFocusFallback={
+                activeRecoveryTarget?.owningStep === 3
+                  ? handleRecoveryFocusFallback
+                  : undefined
+              }
+              onValidationFocusResolved={
+                activeRecoveryTarget?.owningStep === 3
+                  ? handleRecoveryFocusResolved
+                  : undefined
+              }
               isVisualPromptStale={isVisualPromptStale}
               isVisualFormatStale={isVisualFormatStale}
               isVisualStale={isVisualStale}
@@ -797,7 +925,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onSelectBackground={handleSelectBackground}
               onRevertPromptToSelected={handleRevertPromptToSelected}
               onAcknowledgeStaleVisual={handleAcknowledgeStaleVisual}
-              onPrevStep={handlePrevStep}
+              onPrevStep={handlePrevStepWithRecoveryClear}
               onNextStep={handleStep3Continue}
             />
           )}
@@ -852,7 +980,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onVariationBackgroundChange={handleVariationBackgroundChange}
               onRegenerateVariationCopyAI={handleStep4RegenerateVariationCopyAI}
               onExportAllVariations={handleExportAllVariations}
-              onPrevStep={handlePrevStep}
+              onPrevStep={handlePrevStepWithRecoveryClear}
             />
           )}
         </section>
@@ -902,14 +1030,14 @@ export const AdStudio: FC<AdStudioProps> = ({
                       )}
                       style={
                         compositionStyling.useSolidBackground &&
-                        compositionStyling.backgroundColor
+                          compositionStyling.backgroundColor
                           ? { backgroundColor: compositionStyling.backgroundColor }
                           : undefined
                       }
                     >
                       {/* Background indicator or generated AI visual */}
                       {compositionStyling.useSolidBackground &&
-                      compositionStyling.backgroundColor ? (
+                        compositionStyling.backgroundColor ? (
                         <div
                           className="absolute inset-0"
                           style={{
@@ -1038,20 +1166,20 @@ export const AdStudio: FC<AdStudioProps> = ({
                           {/* Description / Primary Text Snippet if present */}
                           {((compositionStyling.showDescription !== false && editableCopy.description) ||
                             editableCopy.primaryText) && (
-                            <p
-                              className={cn(
-                                "text-muted-foreground line-clamp-2",
-                                isLandscape
-                                  ? "mt-0.5 max-w-[140px] text-[9px]"
-                                  : "mt-1 max-w-[220px] text-[10px]"
-                              )}
-                              style={previewTextColor ? { color: previewTextColor } : undefined}
-                            >
-                              {(compositionStyling.showDescription !== false &&
-                                editableCopy.description) ||
-                                editableCopy.primaryText}
-                            </p>
-                          )}
+                              <p
+                                className={cn(
+                                  "text-muted-foreground line-clamp-2",
+                                  isLandscape
+                                    ? "mt-0.5 max-w-[140px] text-[9px]"
+                                    : "mt-1 max-w-[220px] text-[10px]"
+                                )}
+                                style={previewTextColor ? { color: previewTextColor } : undefined}
+                              >
+                                {(compositionStyling.showDescription !== false &&
+                                  editableCopy.description) ||
+                                  editableCopy.primaryText}
+                              </p>
+                            )}
 
                           {/* Call to action mockup */}
                           {(editableCopy.callToAction || config.callToAction) && (

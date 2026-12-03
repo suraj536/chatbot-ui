@@ -46,6 +46,9 @@ export interface AdStudioConfigStepProps {
   logoImage: AdStudioAsset
   validationErrors: Record<string, string>
   validationAttemptCount?: number
+  recoveryFieldKey?: string | null
+  onValidationFocusFallback?: () => void
+  onValidationFocusResolved?: () => void
   onConfigChange: (field: keyof AdStudioConfig, value: any) => void
   onProductImageSelect: (file: File) => Promise<boolean>
   onProductImageRemove: () => void
@@ -172,6 +175,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   logoImage,
   validationErrors,
   validationAttemptCount = 0,
+  recoveryFieldKey,
+  onValidationFocusFallback,
+  onValidationFocusResolved,
   onConfigChange,
   onProductImageSelect,
   onProductImageRemove,
@@ -190,55 +196,75 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
   const lastHandledAttemptRef = useRef<number>(0)
   const pendingFocusTargetRef = useRef<Step1ValidationTarget | null>(null)
 
-  const focusStep1Target = useCallback((target: Step1ValidationTarget) => {
-    const primaryEl = document.getElementById(target.elementId)
-    if (isFocusableElement(primaryEl)) {
-      primaryEl.focus()
-      return
-    }
-    if (target.key === "productFeatures") {
-      const removeButtons = commercialPanelRef.current
-        ? Array.from(
-            commercialPanelRef.current.querySelectorAll<HTMLButtonElement>(
-              'button[data-feature-remove="true"]'
+  const focusStep1Target = useCallback(
+    (target: Step1ValidationTarget): boolean => {
+      const primaryEl = document.getElementById(target.elementId)
+      if (isFocusableElement(primaryEl)) {
+        primaryEl.focus()
+        return true
+      }
+      if (target.key === "productFeatures") {
+        const removeButtons = commercialPanelRef.current
+          ? Array.from(
+              commercialPanelRef.current.querySelectorAll<HTMLButtonElement>(
+                'button[data-feature-remove="true"]'
+              )
             )
-          )
-        : []
-      const firstEnabledRemove = removeButtons.find(btn => isFocusableElement(btn))
-      if (firstEnabledRemove) {
-        firstEnabledRemove.focus()
-        return
+          : []
+        const firstEnabledRemove = removeButtons.find(btn =>
+          isFocusableElement(btn)
+        )
+        if (firstEnabledRemove) {
+          firstEnabledRemove.focus()
+          return true
+        }
+        const featureErrorEl = document.getElementById("productFeatures-error")
+        if (isFocusableElement(featureErrorEl)) {
+          featureErrorEl.focus()
+          return true
+        }
       }
-      const featureErrorEl = document.getElementById("productFeatures-error")
-      if (isFocusableElement(featureErrorEl)) {
-        featureErrorEl.focus()
-      }
-    }
-  }, [])
+      return false
+    },
+    []
+  )
 
   useEffect(() => {
     if (validationAttemptCount <= 0) return
     if (validationAttemptCount === lastHandledAttemptRef.current) return
     lastHandledAttemptRef.current = validationAttemptCount
 
-    const firstInvalid = STEP1_DOM_FIELD_ORDER.find(entry =>
-      Boolean(validationErrors[entry.key])
-    )
-    if (!firstInvalid) {
+    const targetEntry = recoveryFieldKey
+      ? STEP1_DOM_FIELD_ORDER.find(
+          entry =>
+            entry.key === recoveryFieldKey &&
+            Boolean(validationErrors[entry.key])
+        )
+      : STEP1_DOM_FIELD_ORDER.find(entry => Boolean(validationErrors[entry.key]))
+
+    if (!targetEntry) {
       pendingFocusTargetRef.current = null
+      onValidationFocusFallback?.()
       return
     }
 
-    if (firstInvalid.inCommercialPanel && !showAdvanced) {
-      pendingFocusTargetRef.current = firstInvalid
+    if (targetEntry.inCommercialPanel && !showAdvanced) {
+      pendingFocusTargetRef.current = targetEntry
       setShowAdvanced(true)
       return
     }
 
     pendingFocusTargetRef.current = null
-    focusStep1Target(firstInvalid)
+    if (focusStep1Target(targetEntry)) {
+      onValidationFocusResolved?.()
+    } else {
+      onValidationFocusFallback?.()
+    }
   }, [
     focusStep1Target,
+    onValidationFocusFallback,
+    onValidationFocusResolved,
+    recoveryFieldKey,
     showAdvanced,
     validationAttemptCount,
     validationErrors
@@ -248,10 +274,18 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
     const pending = pendingFocusTargetRef.current
     if (!pending || !showAdvanced) return
     pendingFocusTargetRef.current = null
-    if (validationErrors[pending.key]) {
-      focusStep1Target(pending)
+    if (validationErrors[pending.key] && focusStep1Target(pending)) {
+      onValidationFocusResolved?.()
+      return
     }
-  }, [focusStep1Target, showAdvanced, validationErrors])
+    onValidationFocusFallback?.()
+  }, [
+    focusStep1Target,
+    onValidationFocusFallback,
+    onValidationFocusResolved,
+    showAdvanced,
+    validationErrors
+  ])
 
   const handleAddFeature = () => {
     const trimmed = featureInputText.trim()
