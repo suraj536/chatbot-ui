@@ -235,6 +235,74 @@ describe("Phase 5.5 Step 6 — Dashboard & Ad Studio Drag-and-Drop Integration (
     ).toBe("Persistent Campaign Name")
   })
 
+  it("does not activate Dashboard drag overlay or unmount AdStudio when dragging a file over outer sidebar toggle controls on /studio", () => {
+    const {
+      getByLabelText,
+      getByRole,
+      getByTestId,
+      queryByText
+    } = render(
+      <Dashboard>
+        <AdStudio workspaceId="ws-123" />
+      </Dashboard>
+    )
+
+    const productNameInput = getByLabelText(/Product Name/i) as HTMLInputElement
+    fireEvent.change(productNameInput, {
+      target: { value: "Outer Toggle Safe Campaign" }
+    })
+
+    const toggleBar = getByTestId("dashboard-sidebar-toggle-bar")
+    const toggleBtn = getByRole("button", { name: "Expand sidebar" })
+    const strayFile = new File(["png-bytes"], "overlay.png", {
+      type: "image/png"
+    })
+
+    for (const target of [toggleBtn, toggleBar]) {
+      const dragEnterEvent = createEvent.dragEnter(target, {
+        dataTransfer: { files: [strayFile] }
+      })
+      const enterPrevent = jest.spyOn(dragEnterEvent, "preventDefault")
+      const enterStop = jest.spyOn(dragEnterEvent, "stopPropagation")
+      fireEvent(target, dragEnterEvent)
+
+      expect(enterPrevent).toHaveBeenCalled()
+      expect(enterStop).toHaveBeenCalled()
+      expect(queryByText("drop file here")).toBeNull()
+      expect(getByTestId("ad-studio-scroll-container")).toBeTruthy()
+
+      const dropEvent = createEvent.drop(target, {
+        dataTransfer: { files: [strayFile] }
+      })
+      const dropPrevent = jest.spyOn(dropEvent, "preventDefault")
+      const dropStop = jest.spyOn(dropEvent, "stopPropagation")
+      fireEvent(target, dropEvent)
+
+      expect(dropPrevent).toHaveBeenCalled()
+      expect(dropStop).toHaveBeenCalled()
+      expect(queryByText("drop file here")).toBeNull()
+    }
+
+    // Expanding desktop sidebar and dragging over the desktop sidebar landmark must not trigger overlay
+    fireEvent.click(toggleBtn)
+    const desktopSidebar = getByRole("complementary", {
+      name: "Workspace navigation"
+    })
+    fireEvent.dragEnter(desktopSidebar, {
+      dataTransfer: { files: [strayFile] }
+    })
+    fireEvent.drop(desktopSidebar, {
+      dataTransfer: { files: [strayFile] }
+    })
+
+    expect(queryByText("drop file here")).toBeNull()
+    expect(mockHandleSelectDeviceFile).not.toHaveBeenCalled()
+    expect(getByTestId("ad-studio-scroll-container")).toBeTruthy()
+    expect(
+      (getByLabelText(/Product Name/i) as HTMLInputElement).value
+    ).toBe("Outer Toggle Safe Campaign")
+  })
+
   it("stops dragEnter, dragOver, dragLeave, and drop propagation on both AdStudioConfigStep dropzones and forwards dropped files", async () => {
     const onProductImageSelect = jest.fn().mockResolvedValue(true)
     const onLogoImageSelect = jest.fn().mockResolvedValue(true)
