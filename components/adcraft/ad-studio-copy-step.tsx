@@ -1,6 +1,6 @@
 "use client"
 
-import React, { FC, useState } from "react"
+import React, { FC, useEffect, useRef, useState } from "react"
 import {
   AD_FORMATS,
   CLOUDFLARE_COPY_MODEL_OPTIONS,
@@ -80,6 +80,29 @@ function getCopyProviderDisplayName(provider: CopyProvider): string {
   return "Cloudflare Workers AI"
 }
 
+interface Step2ValidationTarget {
+  key: keyof EditableAdCopy
+  elementId: string
+}
+
+const STEP2_DOM_FIELD_ORDER: readonly Step2ValidationTarget[] = [
+  { key: "headline", elementId: "copy-headline" },
+  { key: "primaryText", elementId: "copy-primaryText" },
+  { key: "description", elementId: "copy-description" },
+  { key: "callToAction", elementId: "copy-callToAction" },
+  { key: "backgroundPrompt", elementId: "copy-backgroundPrompt" }
+]
+
+function isStep2FocusableElement(
+  el: HTMLElement | null
+): el is HTMLElement {
+  if (!el || el.hidden || el.getAttribute("aria-hidden") === "true") {
+    return false
+  }
+  const maybeDisableable = el as HTMLInputElement
+  return !maybeDisableable.disabled
+}
+
 export interface AdStudioCopyStepProps {
   workspaceId: string
   config: AdStudioConfig
@@ -91,6 +114,8 @@ export interface AdStudioCopyStepProps {
   isGeneratingCopy: boolean
   copyGenerationError: string | null
   copyGenerationErrorDetails?: CopyGenerationErrorDetails | null
+  copyFieldErrors?: Record<string, string>
+  validationAttemptCount?: number
   isCopyStale: boolean
   onCopyProviderChange?: (provider: CopyProvider) => void
   onCopyModelChange?: (model: SupportedCopyModel) => void
@@ -116,6 +141,8 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   isGeneratingCopy,
   copyGenerationError,
   copyGenerationErrorDetails,
+  copyFieldErrors = {},
+  validationAttemptCount = 0,
   isCopyStale,
   onCopyProviderChange,
   onCopyModelChange,
@@ -127,6 +154,37 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   onNextStep
 }) => {
   const [copiedField, setCopiedField] = useState<string | null>(null)
+  const errorBannerRef = useRef<HTMLDivElement | null>(null)
+  const lastHandledAttemptRef = useRef<number>(0)
+
+  useEffect(() => {
+    if (validationAttemptCount <= 0) return
+    if (validationAttemptCount === lastHandledAttemptRef.current) return
+    lastHandledAttemptRef.current = validationAttemptCount
+
+    const firstInvalid = STEP2_DOM_FIELD_ORDER.find(entry =>
+      Boolean(copyFieldErrors[entry.key])
+    )
+    if (firstInvalid) {
+      const targetEl = document.getElementById(firstInvalid.elementId)
+      if (isStep2FocusableElement(targetEl)) {
+        targetEl.focus()
+        return
+      }
+    }
+
+    if (!firstInvalid && copyGenerationError && errorBannerRef.current) {
+      errorBannerRef.current.focus()
+    }
+  }, [copyFieldErrors, copyGenerationError, validationAttemptCount])
+
+  const headlineError = copyFieldErrors.headline
+  const primaryTextError = copyFieldErrors.primaryText
+  const descriptionError = copyFieldErrors.description
+  const ctaError = copyFieldErrors.callToAction
+  const bgPromptError = copyFieldErrors.backgroundPrompt
+  const isPureFieldValidationError =
+    Object.keys(copyFieldErrors).length > 0 && !copyGenerationErrorDetails
   const currentFormat = AD_FORMATS[config.format]
   const activeProvider: CopyProvider = isSupportedCopyProvider(copyProvider)
     ? copyProvider
@@ -200,76 +258,82 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
       requestId ? `Request ID: ${requestId}` : null
     ].filter(Boolean)
 
+    const showDiagnosticMetadata = !isPureFieldValidationError
+
     return (
       <div
+        ref={errorBannerRef}
         role="alert"
-        className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-3 rounded-lg border p-3.5 text-xs"
+        tabIndex={-1}
+        className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring flex items-start gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
       >
-        <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+        <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
         <div className="flex-1 space-y-2">
           <div>
             <p className="font-semibold">{title}</p>
             <p className="text-muted-foreground mt-0.5">{displayMessage}</p>
-            {diagnosticParts.length > 0 && (
+            {showDiagnosticMetadata && diagnosticParts.length > 0 && (
               <p className="text-muted-foreground mt-1.5 font-mono text-[11px]">
                 {diagnosticParts.join(". ")}
               </p>
             )}
-            {providerReason && (
+            {showDiagnosticMetadata && providerReason && (
               <p className="text-muted-foreground/90 mt-1 text-[11px]">
                 Details: {providerReason}
               </p>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-2 pt-0.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => onGenerateCopy()}
-              className="bg-background text-foreground h-7 text-[11px]"
-            >
-              <IconRefresh className="mr-1 size-3" />
-              Retry {activeProvider === "gemini" ? "Gemini" : activeProvider === "cloudflare" ? "Cloudflare AI" : "Template"}
-            </Button>
-            {activeProvider !== "gemini" ? (
+          {!isPureFieldValidationError && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                onClick={() => onGenerateCopy({ provider: "gemini" })}
+                onClick={() => onGenerateCopy()}
                 className="bg-background text-foreground h-7 text-[11px]"
               >
-                Use Backup: Google Gemini
+                <IconRefresh className="mr-1 size-3" />
+                Retry {activeProvider === "gemini" ? "Gemini" : activeProvider === "cloudflare" ? "Cloudflare AI" : "Template"}
               </Button>
-            ) : (
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => onGenerateCopy({ provider: "cloudflare" })}
-                className="bg-background text-foreground h-7 text-[11px]"
-              >
-                Use Primary: Cloudflare AI
-              </Button>
-            )}
-            {activeProvider !== "template" && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  onGenerateCopy({
-                    provider: "template",
-                    model: TEMPLATE_COPY_MODEL
-                  })
-                }
-                className="text-muted-foreground hover:text-foreground h-7 text-[11px]"
-              >
-                Use Template Draft (Non-AI)
-              </Button>
-            )}
-          </div>
+              {activeProvider !== "gemini" ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onGenerateCopy({ provider: "gemini" })}
+                  className="bg-background text-foreground h-7 text-[11px]"
+                >
+                  Use Backup: Google Gemini
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => onGenerateCopy({ provider: "cloudflare" })}
+                  className="bg-background text-foreground h-7 text-[11px]"
+                >
+                  Use Primary: Cloudflare AI
+                </Button>
+              )}
+              {activeProvider !== "template" && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    onGenerateCopy({
+                      provider: "template",
+                      model: TEMPLATE_COPY_MODEL
+                    })
+                  }
+                  className="text-muted-foreground hover:text-foreground h-7 text-[11px]"
+                >
+                  Use Template Draft (Non-AI)
+                </Button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     )
@@ -702,8 +766,23 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               placeholder="Catchy advertising headline..."
               maxLength={150}
               aria-required="true"
-              className="text-sm font-medium"
+              aria-invalid={Boolean(headlineError)}
+              aria-describedby={headlineError ? "copy-headline-error" : undefined}
+              className={cn(
+                "text-sm font-medium",
+                headlineError && "border-destructive focus-visible:ring-destructive"
+              )}
             />
+            {headlineError && (
+              <p
+                id="copy-headline-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                {headlineError}
+              </p>
+            )}
 
             {/* Headline Alternatives Chips */}
             {generatedCopy.headlineAlternatives && generatedCopy.headlineAlternatives.length > 0 && (
@@ -773,8 +852,26 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               maxRows={6}
               maxLength={600}
               aria-required="true"
-              className="text-sm"
+              aria-invalid={Boolean(primaryTextError)}
+              aria-describedby={
+                primaryTextError ? "copy-primaryText-error" : undefined
+              }
+              className={cn(
+                "text-sm",
+                primaryTextError &&
+                  "border-destructive focus-visible:ring-destructive"
+              )}
             />
+            {primaryTextError && (
+              <p
+                id="copy-primaryText-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                {primaryTextError}
+              </p>
+            )}
 
             {/* Copy Alternatives Chips */}
             {generatedCopy.copyAlternatives && generatedCopy.copyAlternatives.length > 0 && (
@@ -844,8 +941,26 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               maxRows={4}
               maxLength={350}
               aria-required="true"
-              className="text-sm"
+              aria-invalid={Boolean(descriptionError)}
+              aria-describedby={
+                descriptionError ? "copy-description-error" : undefined
+              }
+              className={cn(
+                "text-sm",
+                descriptionError &&
+                  "border-destructive focus-visible:ring-destructive"
+              )}
             />
+            {descriptionError && (
+              <p
+                id="copy-description-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                {descriptionError}
+              </p>
+            )}
           </div>
 
           {/* Field 4: Call to Action (CTA) */}
@@ -883,8 +998,23 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               placeholder="e.g. Shop Now, Claim Offer, Discover More..."
               maxLength={60}
               aria-required="true"
-              className="text-sm"
+              aria-invalid={Boolean(ctaError)}
+              aria-describedby={ctaError ? "copy-callToAction-error" : undefined}
+              className={cn(
+                "text-sm",
+                ctaError && "border-destructive focus-visible:ring-destructive"
+              )}
             />
+            {ctaError && (
+              <p
+                id="copy-callToAction-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                {ctaError}
+              </p>
+            )}
           </div>
 
           {/* Field 5: Background Generation Prompt (Stability AI Handoff) */}
@@ -927,9 +1057,28 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               maxRows={6}
               maxLength={700}
               aria-required="true"
-              aria-describedby="copy-backgroundPrompt-help"
-              className="text-sm bg-background"
+              aria-invalid={Boolean(bgPromptError)}
+              aria-describedby={
+                bgPromptError
+                  ? "copy-backgroundPrompt-error copy-backgroundPrompt-help"
+                  : "copy-backgroundPrompt-help"
+              }
+              className={cn(
+                "text-sm bg-background",
+                bgPromptError &&
+                  "border-destructive focus-visible:ring-destructive"
+              )}
             />
+            {bgPromptError && (
+              <p
+                id="copy-backgroundPrompt-error"
+                role="alert"
+                className="text-destructive flex items-center gap-1 text-xs"
+              >
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                {bgPromptError}
+              </p>
+            )}
             <p
               id="copy-backgroundPrompt-help"
               className="text-[11px] text-muted-foreground"

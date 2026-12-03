@@ -262,6 +262,7 @@ export interface AdStudioState {
   isGeneratingCopy: boolean
   copyGenerationError: string | null
   copyGenerationErrorDetails?: CopyGenerationErrorDetails | null
+  copyFieldErrors: Record<string, string>
   isCopyStale: boolean
   visualProvider: VisualProvider
   visualModel: SupportedVisualModel
@@ -701,6 +702,9 @@ export function useAdStudio(
     useState<CopyGenerationErrorDetails | null>(
       initialState?.copyGenerationErrorDetails ?? null
     )
+  const [copyFieldErrors, setCopyFieldErrors] = useState<Record<string, string>>(
+    initialState?.copyFieldErrors ?? {}
+  )
   const [isCopyStale, setIsCopyStale] = useState<boolean>(
     initialState?.isCopyStale ?? false
   )
@@ -1148,10 +1152,12 @@ export function useAdStudio(
   const clearCopyErrorState = useCallback(() => {
     setCopyGenerationError(null)
     setCopyGenerationErrorDetails(null)
+    setCopyFieldErrors({})
   }, [])
 
   const validateStep2 = useCallback((): boolean => {
     const { valid, errors } = validateConfigStep2(editableCopy)
+    setCopyFieldErrors(errors)
     if (!valid) {
       const firstError = Object.values(errors)[0]
       setCopyGenerationError(firstError)
@@ -1568,15 +1574,11 @@ export function useAdStudio(
       )
       setNavigationError(null)
       if (copyGenerationError || copyGenerationErrorDetails) {
-        clearCopyErrorState()
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
       }
     },
-    [
-      clearCopyErrorState,
-      copyGenerationError,
-      copyGenerationErrorDetails,
-      resolveProviderDefaultModel
-    ]
+    [copyGenerationError, copyGenerationErrorDetails, resolveProviderDefaultModel]
   )
 
   const handleCopyModelChange = useCallback(
@@ -1586,18 +1588,26 @@ export function useAdStudio(
       setCopyModel(model)
       setNavigationError(null)
       if (copyGenerationError || copyGenerationErrorDetails) {
-        clearCopyErrorState()
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
       }
     },
-    [clearCopyErrorState, copyGenerationError, copyGenerationErrorDetails]
+    [copyGenerationError, copyGenerationErrorDetails]
   )
 
   const handleCopyFieldChange = useCallback(
     (field: keyof EditableAdCopy, value: string) => {
       setNavigationError(null)
       if (copyGenerationError || copyGenerationErrorDetails) {
-        clearCopyErrorState()
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
       }
+      setCopyFieldErrors(prev => {
+        if (!prev[field]) return prev
+        const next = { ...prev }
+        delete next[field]
+        return next
+      })
       if (field === "backgroundPrompt") {
         setBackgroundPrompt(value)
         setStaleVisualAcknowledged(false)
@@ -1619,7 +1629,6 @@ export function useAdStudio(
       }
     },
     [
-      clearCopyErrorState,
       copyGenerationError,
       copyGenerationErrorDetails,
       updateActiveVariation,
@@ -1633,9 +1642,20 @@ export function useAdStudio(
         ...prev,
         headline
       }))
+      setNavigationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
+      }
+      setCopyFieldErrors(prev => {
+        if (!prev.headline) return prev
+        const next = { ...prev }
+        delete next.headline
+        return next
+      })
       setExportError(null)
     },
-    [updateActiveVariation]
+    [copyGenerationError, copyGenerationErrorDetails, updateActiveVariation]
   )
 
   const handleSelectCopyAlternative = useCallback(
@@ -1644,9 +1664,20 @@ export function useAdStudio(
         ...prev,
         primaryText
       }))
+      setNavigationError(null)
+      if (copyGenerationError || copyGenerationErrorDetails) {
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
+      }
+      setCopyFieldErrors(prev => {
+        if (!prev.primaryText) return prev
+        const next = { ...prev }
+        delete next.primaryText
+        return next
+      })
       setExportError(null)
     },
-    [updateActiveVariation]
+    [copyGenerationError, copyGenerationErrorDetails, updateActiveVariation]
   )
 
   // Step 3 handlers
@@ -1677,8 +1708,15 @@ export function useAdStudio(
         setVisualGenerationError(null)
       }
       if (copyGenerationError || copyGenerationErrorDetails) {
-        clearCopyErrorState()
+        setCopyGenerationError(null)
+        setCopyGenerationErrorDetails(null)
       }
+      setCopyFieldErrors(prev => {
+        if (!prev.backgroundPrompt) return prev
+        const next = { ...prev }
+        delete next.backgroundPrompt
+        return next
+      })
       setVisualFieldErrors(prev => {
         if (!prev.backgroundPrompt) return prev
         const next = { ...prev }
@@ -1686,12 +1724,7 @@ export function useAdStudio(
         return next
       })
     },
-    [
-      clearCopyErrorState,
-      copyGenerationError,
-      copyGenerationErrorDetails,
-      visualGenerationError
-    ]
+    [copyGenerationError, copyGenerationErrorDetails, visualGenerationError]
   )
 
   const handleVisualProviderChange = useCallback(
@@ -1831,6 +1864,14 @@ export function useAdStudio(
         visualSeed
       })
       setVisualFieldErrors(validation.errors)
+      if (!validation.errors.backgroundPrompt) {
+        setCopyFieldErrors(prev => {
+          if (!prev.backgroundPrompt) return prev
+          const next = { ...prev }
+          delete next.backgroundPrompt
+          return next
+        })
+      }
       if (!validation.valid) {
         const firstError = Object.values(validation.errors)[0]
         setVisualGenerationError(firstError)
@@ -2669,6 +2710,7 @@ export function useAdStudio(
       // Must have generated copy and pass validation to advance to Step 3
       if (!generatedCopy) {
         const msg = "Please generate ad copy before proceeding to background generation."
+        setCopyFieldErrors({})
         setCopyGenerationError(msg)
         setCopyGenerationErrorDetails(null)
         setNavigationError(msg)
@@ -2685,6 +2727,7 @@ export function useAdStudio(
         return false
       }
       const res2 = validateConfigStep2(editableCopy)
+      setCopyFieldErrors(res2.errors)
       if (!res2.valid) {
         const msg = Object.values(res2.errors)[0]
         setCopyGenerationError(msg)
@@ -2716,6 +2759,7 @@ export function useAdStudio(
       }
       if (!generatedCopy) {
         const msg = "Please generate ad copy before proceeding to composition."
+        setCopyFieldErrors({})
         setCopyGenerationError(msg)
         setCopyGenerationErrorDetails(null)
         setVisualGenerationError(msg)
@@ -2737,6 +2781,7 @@ export function useAdStudio(
         return false
       }
       const res2 = validateConfigStep2(editableCopy)
+      setCopyFieldErrors(res2.errors)
       if (!res2.valid) {
         const msg = Object.values(res2.errors)[0]
         setCopyGenerationError(msg)
@@ -2834,12 +2879,14 @@ export function useAdStudio(
         }
         if (!generatedCopy) {
           const msg = "Please generate ad copy before proceeding."
+          setCopyFieldErrors({})
           setCopyGenerationError(msg)
           setCopyGenerationErrorDetails(null)
           setNavigationError(msg)
           return false
         }
         const res2 = validateConfigStep2(editableCopy)
+        setCopyFieldErrors(res2.errors)
         if (!res2.valid) {
           const msg = Object.values(res2.errors)[0]
           setCopyGenerationError(msg)
@@ -2876,10 +2923,22 @@ export function useAdStudio(
         }
         if (!generatedCopy) {
           const msg = "Please generate ad copy before proceeding."
+          setCopyFieldErrors({})
           setCopyGenerationError(msg)
           setCopyGenerationErrorDetails(null)
           setNavigationError(msg)
           return false
+        }
+        if (currentStep === 2) {
+          const res2First = validateConfigStep2(editableCopy)
+          setCopyFieldErrors(res2First.errors)
+          if (!res2First.valid) {
+            const msg = Object.values(res2First.errors)[0]
+            setCopyGenerationError(msg)
+            setCopyGenerationErrorDetails(null)
+            setNavigationError(msg)
+            return false
+          }
         }
         const res3 = validateConfigStep3({
           backgroundPrompt: editableCopy.backgroundPrompt,
@@ -2896,6 +2955,7 @@ export function useAdStudio(
           return false
         }
         const res2 = validateConfigStep2(editableCopy)
+        setCopyFieldErrors(res2.errors)
         if (!res2.valid) {
           const msg = Object.values(res2.errors)[0]
           setCopyGenerationError(msg)
@@ -2928,6 +2988,7 @@ export function useAdStudio(
     [
       clearCopyErrorState,
       config,
+      currentStep,
       editableCopy,
       generatedCopy,
       isVisualFormatStale,
@@ -3026,6 +3087,7 @@ export function useAdStudio(
     isGeneratingCopy,
     copyGenerationError,
     copyGenerationErrorDetails,
+    copyFieldErrors,
     isCopyStale,
     // Step 3 visual generation state
     visualProvider,

@@ -80,6 +80,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     isGeneratingCopy,
     copyGenerationError,
     copyGenerationErrorDetails,
+    copyFieldErrors,
     isCopyStale,
     visualProvider,
     visualModel,
@@ -179,6 +180,8 @@ export const AdStudio: FC<AdStudioProps> = ({
   }>({ text: "", seq: 0 })
   const [step1ValidationAttempt, setStep1ValidationAttempt] =
     useState<number>(0)
+  const [step2ValidationAttempt, setStep2ValidationAttempt] =
+    useState<number>(0)
   const [step3ValidationAttempt, setStep3ValidationAttempt] =
     useState<number>(0)
   const [validationAnnouncementSeq, setValidationAnnouncementSeq] =
@@ -189,6 +192,15 @@ export const AdStudio: FC<AdStudioProps> = ({
     const moved = handleNextStep()
     if (!moved) {
       setStep1ValidationAttempt(prev => prev + 1)
+      setValidationAnnouncementSeq(prev => prev + 1)
+    }
+    return moved
+  }, [handleNextStep])
+
+  const handleStep2Continue = useCallback(() => {
+    const moved = handleNextStep()
+    if (!moved) {
+      setStep2ValidationAttempt(prev => prev + 1)
       setValidationAnnouncementSeq(prev => prev + 1)
     }
     return moved
@@ -313,6 +325,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     }
     previousStepRef.current = currentStep
     setStep1ValidationAttempt(0)
+    setStep2ValidationAttempt(0)
     setStep3ValidationAttempt(0)
 
     setStepAnnouncement(prev => ({
@@ -331,6 +344,8 @@ export const AdStudio: FC<AdStudioProps> = ({
     }
     prevValidationAnnouncementSeqRef.current = validationAnnouncementSeq
 
+    const hasStep2FieldErrors =
+      currentStep === 2 && Object.keys(copyFieldErrors).length > 0
     const hasStep3FieldErrors =
       currentStep === 3 && Object.keys(visualFieldErrors).length > 0
 
@@ -339,7 +354,11 @@ export const AdStudio: FC<AdStudioProps> = ({
         ? hasStep3FieldErrors
           ? visualGenerationError
           : navigationError || visualGenerationError
-        : navigationError || (currentStep === 2 ? copyGenerationError : null)
+        : currentStep === 2
+          ? hasStep2FieldErrors
+            ? Object.values(copyFieldErrors)[0] || copyGenerationError
+            : navigationError || copyGenerationError
+          : navigationError
 
     if (errorMessage) {
       setStepAnnouncement(prev => ({
@@ -364,6 +383,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     }
   }, [
     config,
+    copyFieldErrors,
     copyGenerationError,
     currentStep,
     navigationError,
@@ -450,6 +470,8 @@ export const AdStudio: FC<AdStudioProps> = ({
                     if (!moved) {
                       if (currentStep === 1) {
                         setStep1ValidationAttempt(prev => prev + 1)
+                      } else if (currentStep === 2) {
+                        setStep2ValidationAttempt(prev => prev + 1)
                       } else if (currentStep === 3) {
                         setStep3ValidationAttempt(prev => prev + 1)
                       }
@@ -587,6 +609,8 @@ export const AdStudio: FC<AdStudioProps> = ({
               isGeneratingCopy={isGeneratingCopy}
               copyGenerationError={copyGenerationError}
               copyGenerationErrorDetails={copyGenerationErrorDetails}
+              copyFieldErrors={copyFieldErrors}
+              validationAttemptCount={step2ValidationAttempt}
               isCopyStale={isCopyStale}
               onCopyProviderChange={handleCopyProviderChange}
               onCopyModelChange={handleCopyModelChange}
@@ -595,7 +619,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onSelectCopyAlternative={handleSelectCopyAlternative}
               onGenerateCopy={override => handleGenerateCopy(workspaceId, override)}
               onPrevStep={handlePrevStep}
-              onNextStep={handleNextStep}
+              onNextStep={handleStep2Continue}
             />
           )}
 
