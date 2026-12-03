@@ -72,6 +72,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     logoImage,
     validationErrors,
     navigationError,
+    navigationBlocker,
     copyProvider,
     copyModel,
     generatedCopy,
@@ -156,10 +157,16 @@ export const AdStudio: FC<AdStudioProps> = ({
     defaultGeminiModel
   })
 
-  const handleRegenerateVariationWithWorkspace = useCallback(
-    () => handleRegenerateVariationCopyAI(selectedWorkspace?.id),
-    [handleRegenerateVariationCopyAI, selectedWorkspace?.id]
-  )
+  const handleStep4RegenerateVariationCopyAI = useCallback(async () => {
+    if (isGeneratingCopy) {
+      return false
+    }
+    const ok = await handleRegenerateVariationCopyAI(selectedWorkspace?.id)
+    if (!ok) {
+      setCopyGenerateAttemptSeq(prev => prev + 1)
+    }
+    return ok
+  }, [handleRegenerateVariationCopyAI, isGeneratingCopy, selectedWorkspace?.id])
 
   const handleStudioDragBoundary = useCallback(
     (e: React.DragEvent<HTMLDivElement>) => {
@@ -275,13 +282,46 @@ export const AdStudio: FC<AdStudioProps> = ({
     Boolean(navigationError) &&
     !(currentStep === 2 && navigationError === copyGenerationError) &&
     !(currentStep === 3 && navigationError === visualGenerationError)
+  const activeNavigationBlocker =
+    showNavigationAlert &&
+    navigationBlocker &&
+    navigationBlocker.message === navigationError
+      ? navigationBlocker
+      : null
+  const recoveryTargetStep =
+    activeNavigationBlocker &&
+    activeNavigationBlocker.owningStep !== currentStep
+      ? activeNavigationBlocker.owningStep
+      : null
+  const blockerBelongsToAnotherStep = recoveryTargetStep !== null
   const navigationAlertTitle =
-    currentStep === 2 &&
-    navigationError?.startsWith(
-      "Complete required Step 1 configuration before generating ad copy:"
-    )
+    activeNavigationBlocker?.source === "copy-prerequisite" ||
+    ((currentStep === 2 || currentStep === 4) &&
+      navigationError?.startsWith(
+        "Complete required Step 1 configuration before generating ad copy:"
+      ))
       ? "Cannot Generate Ad Copy"
       : "Cannot Change Studio Step"
+  const step4VariationCopyError =
+    copyGenerationError &&
+    !(
+      (Object.keys(copyFieldErrors).length > 0 &&
+        !copyGenerationErrorDetails) ||
+      (navigationBlocker?.source === "navigation" &&
+        navigationBlocker.message === copyGenerationError)
+    )
+      ? copyGenerationError
+      : null
+
+  const handleRecoverToOwningStep = useCallback(() => {
+    if (recoveryTargetStep === null) {
+      return
+    }
+    const moved = goToStep(recoveryTargetStep)
+    if (!moved) {
+      setValidationAnnouncementSeq(prev => prev + 1)
+    }
+  }, [goToStep, recoveryTargetStep])
 
   const steps = [
     {
@@ -372,12 +412,17 @@ export const AdStudio: FC<AdStudioProps> = ({
     prevValidationAnnouncementSeqRef.current = validationAnnouncementSeq
 
     const hasStep2FieldErrors =
-      currentStep === 2 && Object.keys(copyFieldErrors).length > 0
+      currentStep === 2 &&
+      !blockerBelongsToAnotherStep &&
+      Object.keys(copyFieldErrors).length > 0
     const hasStep3FieldErrors =
-      currentStep === 3 && Object.keys(visualFieldErrors).length > 0
+      currentStep === 3 &&
+      !blockerBelongsToAnotherStep &&
+      Object.keys(visualFieldErrors).length > 0
 
-    const errorMessage =
-      currentStep === 3
+    const errorMessage = blockerBelongsToAnotherStep
+      ? navigationError
+      : currentStep === 3
         ? hasStep3FieldErrors
           ? visualGenerationError
           : navigationError || visualGenerationError
@@ -394,7 +439,9 @@ export const AdStudio: FC<AdStudioProps> = ({
       }))
     }
 
-    if (
+    if (blockerBelongsToAnotherStep && showNavigationAlert) {
+      navigationAlertRef.current?.focus()
+    } else if (
       currentStep === 1 &&
       showNavigationAlert &&
       validateConfigStep1(config).valid
@@ -414,8 +461,11 @@ export const AdStudio: FC<AdStudioProps> = ({
       navigationError !== visualGenerationError
     ) {
       navigationAlertRef.current?.focus()
+    } else if (currentStep === 4 && showNavigationAlert) {
+      navigationAlertRef.current?.focus()
     }
   }, [
+    blockerBelongsToAnotherStep,
     config,
     copyFieldErrors,
     copyGenerationError,
@@ -437,7 +487,7 @@ export const AdStudio: FC<AdStudioProps> = ({
     prevCopyGenerateAttemptSeqRef.current = copyGenerateAttemptSeq
 
     const isStep1PrerequisiteError =
-      currentStep === 2 &&
+      (currentStep === 2 || currentStep === 4) &&
       showNavigationAlert &&
       Boolean(navigationError) &&
       !copyGenerationError &&
@@ -619,10 +669,26 @@ export const AdStudio: FC<AdStudioProps> = ({
           className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring mb-6 flex items-start justify-between gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           <div className="flex items-start gap-2.5">
-            <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
+            <IconAlertCircle
+              aria-hidden="true"
+              className="mt-0.5 size-4 shrink-0"
+            />
             <div>
               <p className="font-semibold">{navigationAlertTitle}</p>
               <p className="text-muted-foreground mt-0.5">{navigationError}</p>
+              {recoveryTargetStep !== null && (
+                <div className="mt-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleRecoverToOwningStep}
+                    className="bg-background text-foreground hover:bg-muted h-7 px-2.5 text-xs"
+                  >
+                    Go to Step {recoveryTargetStep} to fix
+                  </Button>
+                </div>
+              )}
             </div>
           </div>
           <Button
@@ -633,7 +699,7 @@ export const AdStudio: FC<AdStudioProps> = ({
             aria-label="Dismiss navigation error"
             className="text-destructive hover:bg-destructive/15 size-6 shrink-0"
           >
-            <IconX className="size-3.5" />
+            <IconX aria-hidden="true" className="size-3.5" />
           </Button>
         </div>
       )}
@@ -661,7 +727,9 @@ export const AdStudio: FC<AdStudioProps> = ({
               productImage={productImage}
               logoImage={logoImage}
               validationErrors={validationErrors}
-              validationAttemptCount={step1ValidationAttempt}
+              validationAttemptCount={
+                blockerBelongsToAnotherStep ? 0 : step1ValidationAttempt
+              }
               onConfigChange={handleConfigChange}
               onProductImageSelect={handleProductImageSelect}
               onProductImageRemove={handleProductImageRemove}
@@ -684,7 +752,9 @@ export const AdStudio: FC<AdStudioProps> = ({
               copyGenerationError={copyGenerationError}
               copyGenerationErrorDetails={copyGenerationErrorDetails}
               copyFieldErrors={copyFieldErrors}
-              validationAttemptCount={step2ValidationAttempt}
+              validationAttemptCount={
+                blockerBelongsToAnotherStep ? 0 : step2ValidationAttempt
+              }
               isCopyStale={isCopyStale}
               onCopyProviderChange={handleCopyProviderChange}
               onCopyModelChange={handleCopyModelChange}
@@ -711,7 +781,9 @@ export const AdStudio: FC<AdStudioProps> = ({
               isGeneratingVisual={isGeneratingVisual}
               visualGenerationError={visualGenerationError}
               visualFieldErrors={visualFieldErrors}
-              validationAttemptCount={step3ValidationAttempt}
+              validationAttemptCount={
+                blockerBelongsToAnotherStep ? 0 : step3ValidationAttempt
+              }
               isVisualPromptStale={isVisualPromptStale}
               isVisualFormatStale={isVisualFormatStale}
               isVisualStale={isVisualStale}
@@ -756,7 +828,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               copyProvider={copyProvider}
               copyModel={copyModel}
               isGeneratingCopy={isGeneratingCopy}
-              copyGenerationError={copyGenerationError}
+              copyGenerationError={step4VariationCopyError}
               onCopyFieldChange={handleCopyFieldChange}
               onSelectHeadlineAlternative={handleSelectHeadlineAlternative}
               onSelectCopyAlternative={handleSelectCopyAlternative}
@@ -778,7 +850,7 @@ export const AdStudio: FC<AdStudioProps> = ({
               onDeleteVariation={handleDeleteVariation}
               onRestoreVariation={handleRestoreVariation}
               onVariationBackgroundChange={handleVariationBackgroundChange}
-              onRegenerateVariationCopyAI={handleRegenerateVariationWithWorkspace}
+              onRegenerateVariationCopyAI={handleStep4RegenerateVariationCopyAI}
               onExportAllVariations={handleExportAllVariations}
               onPrevStep={handlePrevStep}
             />

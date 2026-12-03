@@ -247,6 +247,13 @@ function sanitizeClientModelId(raw: unknown): string | undefined {
   return trimmed
 }
 
+export interface NavigationBlocker {
+  owningStep: 1 | 2 | 3 | 4
+  message: string
+  fieldKey?: string
+  source: "navigation" | "copy-prerequisite" | "visual-prerequisite"
+}
+
 export interface AdStudioState {
   currentStep: number
   config: AdStudioConfig
@@ -254,6 +261,7 @@ export interface AdStudioState {
   logoImage: AdStudioAsset
   validationErrors: Record<string, string>
   navigationError: string | null
+  navigationBlocker?: NavigationBlocker | null
   copyProvider: CopyProvider
   copyModel: SupportedCopyModel
   generatedCopy: GeneratedAdCopy | null
@@ -579,6 +587,35 @@ export function validateConfigStep3(input: VisualStepValidationInput): {
   }
 }
 
+/**
+ * Resolves navigation blocker ownership when Step 2 copy validation fails.
+ * Attributes shared backgroundPrompt errors to Step 3 when already on Step 3.
+ */
+export function resolveStep2ValidationBlocker(
+  currentStep: number,
+  errors: Record<string, string>
+): {
+  blocker: NavigationBlocker
+  isStep3BackgroundPrompt: boolean
+} | null {
+  const firstEntry = Object.entries(errors)[0]
+  if (!firstEntry) {
+    return null
+  }
+  const [fieldKey, message] = firstEntry
+  const isStep3BackgroundPrompt =
+    currentStep === 3 && fieldKey === "backgroundPrompt"
+  return {
+    blocker: {
+      owningStep: isStep3BackgroundPrompt ? 3 : 2,
+      fieldKey,
+      message,
+      source: "navigation"
+    },
+    isStep3BackgroundPrompt
+  }
+}
+
 export interface UseAdStudioOptions {
   defaultCopyProvider?: CopyProvider
   defaultCopyModel?: SupportedCopyModel
@@ -677,6 +714,10 @@ export function useAdStudio(
   const [navigationError, setNavigationError] = useState<string | null>(
     initialState?.navigationError ?? null
   )
+  const [navigationBlocker, setNavigationBlocker] =
+    useState<NavigationBlocker | null>(() =>
+      initialState?.navigationBlocker ?? null
+    )
 
   // Step 2 Copy Generation & Editing state
   const [copyProvider, setCopyProvider] = useState<CopyProvider>(initialCopyProvider)
@@ -958,9 +999,20 @@ export function useAdStudio(
     []
   )
 
-  const clearNavigationError = useCallback(() => {
+  const navigationBlockerRef = useRef<NavigationBlocker | null>(navigationBlocker)
+  navigationBlockerRef.current = navigationBlocker
+
+  const clearNavigationBlockerState = useCallback(() => {
     setNavigationError(null)
+    setNavigationBlocker(null)
   }, [])
+
+  const applyNavigationBlocker = useCallback((blocker: NavigationBlocker) => {
+    setNavigationError(blocker.message)
+    setNavigationBlocker(blocker)
+  }, [])
+
+  const clearNavigationError = clearNavigationBlockerState
 
   const handleConfigChange = useCallback(
     (field: keyof AdStudioConfig, value: any) => {
@@ -968,7 +1020,7 @@ export function useAdStudio(
         ...prev,
         [field]: value
       }))
-      setNavigationError(null)
+      clearNavigationBlockerState()
 
       // Clear validation error for this field if one was set
       setValidationErrors(prev => {
@@ -987,7 +1039,7 @@ export function useAdStudio(
         setStaleVisualAcknowledged(false)
       }
     },
-    []
+    [clearNavigationBlockerState]
   )
 
   const selectImageAsset = useCallback(
@@ -1140,14 +1192,22 @@ export function useAdStudio(
     })
   }, [])
 
+  const applyStep1ValidationErrors = useCallback(
+    (errors: Record<string, string>) => {
+      setValidationErrors(prev => ({
+        ...(prev.productImage ? { productImage: prev.productImage } : {}),
+        ...(prev.logoImage ? { logoImage: prev.logoImage } : {}),
+        ...errors
+      }))
+    },
+    []
+  )
+
   const runStep1Validation = useCallback(() => {
     const result = validateConfigStep1(config)
-    setValidationErrors(prev => ({
-      ...prev,
-      ...result.errors
-    }))
+    applyStep1ValidationErrors(result.errors)
     return result
-  }, [config])
+  }, [applyStep1ValidationErrors, config])
 
   const validateStep1 = useCallback(
     (): boolean => runStep1Validation().valid,
@@ -1159,6 +1219,32 @@ export function useAdStudio(
     setCopyGenerationErrorDetails(null)
     setCopyFieldErrors({})
   }, [])
+
+  const applyStep2NavigationFailure = useCallback(
+    (
+      errors: Record<string, string>,
+      options?: { clearVisualErrorWhenStep2Owned?: boolean }
+    ) => {
+      setCopyFieldErrors(errors)
+      const resolved = resolveStep2ValidationBlocker(currentStep, errors)
+      if (!resolved) {
+        return
+      }
+      setCopyGenerationError(resolved.blocker.message)
+      setCopyGenerationErrorDetails(null)
+      if (resolved.isStep3BackgroundPrompt) {
+        setVisualFieldErrors(prev => ({
+          ...prev,
+          backgroundPrompt: resolved.blocker.message
+        }))
+        setVisualGenerationError(resolved.blocker.message)
+      } else if (options?.clearVisualErrorWhenStep2Owned) {
+        setVisualGenerationError(null)
+      }
+      applyNavigationBlocker(resolved.blocker)
+    },
+    [applyNavigationBlocker, currentStep]
+  )
 
   const validateStep2 = useCallback((): boolean => {
     const { valid, errors } = validateConfigStep2(editableCopy)
@@ -1186,13 +1272,17 @@ export function useAdStudio(
 
       const step1Result = runStep1Validation()
       if (!step1Result.valid) {
+        const firstEntry = Object.entries(step1Result.errors)[0]
+        const firstStep1Field = firstEntry?.[0]
         const firstStep1Error =
-          Object.values(step1Result.errors)[0] ||
-          "Please fix required Step 1 fields."
+          firstEntry?.[1] || "Please fix required Step 1 fields."
         clearCopyErrorState()
-        setNavigationError(
-          `Complete required Step 1 configuration before generating ad copy: ${firstStep1Error}`
-        )
+        applyNavigationBlocker({
+          owningStep: 1,
+          fieldKey: firstStep1Field,
+          source: "copy-prerequisite",
+          message: `Complete required Step 1 configuration before generating ad copy: ${firstStep1Error}`
+        })
         return false
       }
 
@@ -1223,7 +1313,7 @@ export function useAdStudio(
       isGeneratingCopyRef.current = true
       setIsGeneratingCopy(true)
       clearCopyErrorState()
-      setNavigationError(null)
+      clearNavigationBlockerState()
 
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null
@@ -1546,7 +1636,9 @@ export function useAdStudio(
       }
     },
     [
+      applyNavigationBlocker,
       clearCopyErrorState,
+      clearNavigationBlockerState,
       config,
       copyModel,
       copyProvider,
@@ -1584,13 +1676,18 @@ export function useAdStudio(
           ? prevModel
           : resolveProviderDefaultModel(provider)
       )
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (copyGenerationError || copyGenerationErrorDetails) {
         setCopyGenerationError(null)
         setCopyGenerationErrorDetails(null)
       }
     },
-    [copyGenerationError, copyGenerationErrorDetails, resolveProviderDefaultModel]
+    [
+      clearNavigationBlockerState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      resolveProviderDefaultModel
+    ]
   )
 
   const handleCopyModelChange = useCallback(
@@ -1598,18 +1695,22 @@ export function useAdStudio(
       if (!isSupportedCopyModel(model)) return
       setCopyProvider(getCopyProviderForModel(model))
       setCopyModel(model)
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (copyGenerationError || copyGenerationErrorDetails) {
         setCopyGenerationError(null)
         setCopyGenerationErrorDetails(null)
       }
     },
-    [copyGenerationError, copyGenerationErrorDetails]
+    [
+      clearNavigationBlockerState,
+      copyGenerationError,
+      copyGenerationErrorDetails
+    ]
   )
 
   const handleCopyFieldChange = useCallback(
     (field: keyof EditableAdCopy, value: string) => {
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (copyGenerationError || copyGenerationErrorDetails) {
         setCopyGenerationError(null)
         setCopyGenerationErrorDetails(null)
@@ -1641,6 +1742,7 @@ export function useAdStudio(
       }
     },
     [
+      clearNavigationBlockerState,
       copyGenerationError,
       copyGenerationErrorDetails,
       updateActiveVariation,
@@ -1654,7 +1756,7 @@ export function useAdStudio(
         ...prev,
         headline
       }))
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (copyGenerationError || copyGenerationErrorDetails) {
         setCopyGenerationError(null)
         setCopyGenerationErrorDetails(null)
@@ -1667,7 +1769,12 @@ export function useAdStudio(
       })
       setExportError(null)
     },
-    [copyGenerationError, copyGenerationErrorDetails, updateActiveVariation]
+    [
+      clearNavigationBlockerState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      updateActiveVariation
+    ]
   )
 
   const handleSelectCopyAlternative = useCallback(
@@ -1676,7 +1783,7 @@ export function useAdStudio(
         ...prev,
         primaryText
       }))
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (copyGenerationError || copyGenerationErrorDetails) {
         setCopyGenerationError(null)
         setCopyGenerationErrorDetails(null)
@@ -1689,7 +1796,12 @@ export function useAdStudio(
       })
       setExportError(null)
     },
-    [copyGenerationError, copyGenerationErrorDetails, updateActiveVariation]
+    [
+      clearNavigationBlockerState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      updateActiveVariation
+    ]
   )
 
   // Step 3 handlers
@@ -1715,7 +1827,7 @@ export function useAdStudio(
     (value: string) => {
       setBackgroundPrompt(value)
       setStaleVisualAcknowledged(false)
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
@@ -1736,7 +1848,12 @@ export function useAdStudio(
         return next
       })
     },
-    [copyGenerationError, copyGenerationErrorDetails, visualGenerationError]
+    [
+      clearNavigationBlockerState,
+      copyGenerationError,
+      copyGenerationErrorDetails,
+      visualGenerationError
+    ]
   )
 
   const handleVisualProviderChange = useCallback(
@@ -1749,7 +1866,7 @@ export function useAdStudio(
         }
         return getDefaultModelForProvider(provider)
       })
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
@@ -1770,13 +1887,19 @@ export function useAdStudio(
         return next
       })
     },
-    [visualGenerationError]
+    [clearNavigationBlockerState, visualGenerationError]
   )
 
   const handleVisualModelChange = useCallback(
     (model: SupportedVisualModel) => {
       setVisualProvider(getVisualProviderForModel(model))
       setVisualModel(model)
+      if (
+        navigationBlockerRef.current?.fieldKey === "visualModel" ||
+        navigationBlockerRef.current?.fieldKey === "visualProvider"
+      ) {
+        clearNavigationBlockerState()
+      }
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
@@ -1788,12 +1911,15 @@ export function useAdStudio(
         return next
       })
     },
-    [visualGenerationError]
+    [clearNavigationBlockerState, visualGenerationError]
   )
 
   const handleNegativePromptChange = useCallback(
     (value: string) => {
       setNegativePrompt(value)
+      if (navigationBlockerRef.current?.fieldKey === "negativePrompt") {
+        clearNavigationBlockerState()
+      }
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
@@ -1804,12 +1930,15 @@ export function useAdStudio(
         return next
       })
     },
-    [visualGenerationError]
+    [clearNavigationBlockerState, visualGenerationError]
   )
 
   const handleVisualSeedChange = useCallback(
     (value: string) => {
       setVisualSeed(value)
+      if (navigationBlockerRef.current?.fieldKey === "visualSeed") {
+        clearNavigationBlockerState()
+      }
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
@@ -1820,7 +1949,7 @@ export function useAdStudio(
         return next
       })
     },
-    [visualGenerationError]
+    [clearNavigationBlockerState, visualGenerationError]
   )
 
   const handleSelectBackground = useCallback(
@@ -1829,19 +1958,19 @@ export function useAdStudio(
       if (!exists) return
       setSelectedBackgroundId(id)
       setStaleVisualAcknowledged(false)
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (visualGenerationError) {
         setVisualGenerationError(null)
       }
     },
-    [generatedBackgrounds, visualGenerationError]
+    [clearNavigationBlockerState, generatedBackgrounds, visualGenerationError]
   )
 
   const handleRevertPromptToSelected = useCallback(() => {
     if (!selectedBackground) return
     setBackgroundPrompt(selectedBackground.promptUsed)
     setStaleVisualAcknowledged(false)
-    setNavigationError(null)
+    clearNavigationBlockerState()
     setVisualGenerationError(null)
     setVisualFieldErrors(prev => {
       if (!prev.backgroundPrompt) return prev
@@ -1849,17 +1978,17 @@ export function useAdStudio(
       delete next.backgroundPrompt
       return next
     })
-  }, [selectedBackground])
+  }, [clearNavigationBlockerState, selectedBackground])
 
   const handleAcknowledgeStaleVisual = useCallback(
     (acknowledged: boolean) => {
       setStaleVisualAcknowledged(acknowledged)
-      setNavigationError(null)
+      clearNavigationBlockerState()
       if (acknowledged && visualGenerationError) {
         setVisualGenerationError(null)
       }
     },
-    [visualGenerationError]
+    [clearNavigationBlockerState, visualGenerationError]
   )
 
   const handleGenerateVisual = useCallback(
@@ -1906,7 +2035,7 @@ export function useAdStudio(
       isGeneratingVisualRef.current = true
       setIsGeneratingVisual(true)
       setVisualGenerationError(null)
-      setNavigationError(null)
+      clearNavigationBlockerState()
 
       const controller =
         typeof AbortController !== "undefined" ? new AbortController() : null
@@ -2108,6 +2237,7 @@ export function useAdStudio(
       }
     },
     [
+      clearNavigationBlockerState,
       config.format,
       editableCopy.backgroundPrompt,
       negativePrompt,
@@ -2704,69 +2834,94 @@ export function useAdStudio(
   const handleNextStep = useCallback((): boolean => {
     if (currentStep === 1) {
       const res1 = validateConfigStep1(config)
-      setValidationErrors(prev => ({
-        ...prev,
-        ...res1.errors
-      }))
+      applyStep1ValidationErrors(res1.errors)
       if (!res1.valid) {
-        const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-        setNavigationError(msg)
+        const firstEntry = Object.entries(res1.errors)[0]
+        const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+        applyNavigationBlocker({
+          owningStep: 1,
+          fieldKey: firstEntry?.[0],
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
-      setNavigationError(null)
+      clearNavigationBlockerState()
       setCurrentStep(2)
       return true
     }
 
     if (currentStep === 2) {
+      // Check Step 1 prerequisites first so inactive Step 1 blockers take precedence over stale/empty Step 2
+      const res1 = validateConfigStep1(config)
+      applyStep1ValidationErrors(res1.errors)
+      if (!res1.valid) {
+        const firstEntry = Object.entries(res1.errors)[0]
+        const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+        clearCopyErrorState()
+        applyNavigationBlocker({
+          owningStep: 1,
+          fieldKey: firstEntry?.[0],
+          message: msg,
+          source: "navigation"
+        })
+        return false
+      }
       // Must have generated copy and pass validation to advance to Step 3
       if (!generatedCopy) {
         const msg = "Please generate ad copy before proceeding to background generation."
-        setCopyFieldErrors({})
+        clearCopyErrorState()
         setCopyGenerationError(msg)
-        setCopyGenerationErrorDetails(null)
-        setNavigationError(msg)
-        return false
-      }
-      const res1 = validateConfigStep1(config)
-      setValidationErrors(prev => ({
-        ...prev,
-        ...res1.errors
-      }))
-      if (!res1.valid) {
-        const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-        setNavigationError(msg)
+        applyNavigationBlocker({
+          owningStep: 2,
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       const res2 = validateConfigStep2(editableCopy)
       setCopyFieldErrors(res2.errors)
       if (!res2.valid) {
-        const msg = Object.values(res2.errors)[0]
+        const firstEntry = Object.entries(res2.errors)[0]
+        const msg = firstEntry?.[1]
         setCopyGenerationError(msg)
         setCopyGenerationErrorDetails(null)
-        setNavigationError(msg)
+        applyNavigationBlocker({
+          owningStep: 2,
+          fieldKey: firstEntry?.[0],
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       clearCopyErrorState()
-      setNavigationError(null)
+      clearNavigationBlockerState()
       setCurrentStep(3)
       return true
     }
 
     if (currentStep === 3) {
       if (isGeneratingVisualRef.current) {
-        setNavigationError("Please wait for background generation to finish before continuing.")
+        applyNavigationBlocker({
+          owningStep: 3,
+          message: "Please wait for background generation to finish before continuing.",
+          source: "navigation"
+        })
         return false
       }
       const res1 = validateConfigStep1(config)
-      setValidationErrors(prev => ({
-        ...prev,
-        ...res1.errors
-      }))
+      applyStep1ValidationErrors(res1.errors)
       if (!res1.valid) {
-        const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-        setVisualGenerationError(msg)
-        setNavigationError(msg)
+        const firstEntry = Object.entries(res1.errors)[0]
+        const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+        setVisualFieldErrors({})
+        setVisualGenerationError(null)
+        applyNavigationBlocker({
+          owningStep: 1,
+          fieldKey: firstEntry?.[0],
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       if (!generatedCopy) {
@@ -2774,8 +2929,13 @@ export function useAdStudio(
         setCopyFieldErrors({})
         setCopyGenerationError(msg)
         setCopyGenerationErrorDetails(null)
-        setVisualGenerationError(msg)
-        setNavigationError(msg)
+        setVisualFieldErrors({})
+        setVisualGenerationError(null)
+        applyNavigationBlocker({
+          owningStep: 2,
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       const res3 = validateConfigStep3({
@@ -2787,25 +2947,33 @@ export function useAdStudio(
       })
       setVisualFieldErrors(res3.errors)
       if (!res3.valid) {
-        const msg = Object.values(res3.errors)[0]
+        const firstEntry = Object.entries(res3.errors)[0]
+        const msg = firstEntry?.[1]
         setVisualGenerationError(msg)
-        setNavigationError(msg)
+        applyNavigationBlocker({
+          owningStep: 3,
+          fieldKey: firstEntry?.[0],
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       const res2 = validateConfigStep2(editableCopy)
-      setCopyFieldErrors(res2.errors)
       if (!res2.valid) {
-        const msg = Object.values(res2.errors)[0]
-        setCopyGenerationError(msg)
-        setCopyGenerationErrorDetails(null)
-        setVisualGenerationError(msg)
-        setNavigationError(msg)
+        applyStep2NavigationFailure(res2.errors, {
+          clearVisualErrorWhenStep2Owned: true
+        })
         return false
       }
+      clearCopyErrorState()
       if (!selectedBackground) {
         const msg = "Please generate a background image before proceeding to composition."
         setVisualGenerationError(msg)
-        setNavigationError(msg)
+        applyNavigationBlocker({
+          owningStep: 3,
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       if ((isVisualPromptStale || isVisualFormatStale) && !staleVisualAcknowledged) {
@@ -2814,25 +2982,33 @@ export function useAdStudio(
         if (isVisualFormatStale) reasons.push("creative format")
         const msg = `The ${reasons.join(" and ")} changed since this background was generated. Regenerate the background, revert the prompt, or confirm keeping the selected background.`
         setVisualGenerationError(msg)
-        setNavigationError(msg)
+        applyNavigationBlocker({
+          owningStep: 3,
+          message: msg,
+          source: "navigation"
+        })
         return false
       }
       clearCopyErrorState()
       setVisualGenerationError(null)
-      setNavigationError(null)
+      clearNavigationBlockerState()
       setCurrentStep(4)
       return true
     }
 
     if (currentStep < 4) {
-      setNavigationError(null)
+      clearNavigationBlockerState()
       setCurrentStep(prev => prev + 1)
       return true
     }
 
     return true
   }, [
+    applyNavigationBlocker,
+    applyStep1ValidationErrors,
+    applyStep2NavigationFailure,
     clearCopyErrorState,
+    clearNavigationBlockerState,
     config,
     currentStep,
     editableCopy,
@@ -2848,45 +3024,63 @@ export function useAdStudio(
   ])
 
   const handlePrevStep = useCallback(() => {
-    setNavigationError(null)
+    clearNavigationBlockerState()
     if (currentStep > 1) {
       setCurrentStep(prev => prev - 1)
     }
-  }, [currentStep])
+  }, [clearNavigationBlockerState, currentStep])
 
   const goToStep = useCallback(
     (step: number): boolean => {
       if (step === 1) {
-        setNavigationError(null)
+        clearNavigationBlockerState()
         setCurrentStep(1)
         return true
       }
 
       if (step === 2) {
         const res1 = validateConfigStep1(config)
-        setValidationErrors(prev => ({
-          ...prev,
-          ...res1.errors
-        }))
+        applyStep1ValidationErrors(res1.errors)
         if (!res1.valid) {
-          const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-          setNavigationError(msg)
+          const firstEntry = Object.entries(res1.errors)[0]
+          const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+          if (currentStep === 2) {
+            clearCopyErrorState()
+          } else if (currentStep === 3) {
+            setVisualFieldErrors({})
+            setVisualGenerationError(null)
+          }
+          applyNavigationBlocker({
+            owningStep: 1,
+            fieldKey: firstEntry?.[0],
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
-        setNavigationError(null)
+        clearNavigationBlockerState()
         setCurrentStep(2)
         return true
       }
 
       if (step === 3) {
         const res1 = validateConfigStep1(config)
-        setValidationErrors(prev => ({
-          ...prev,
-          ...res1.errors
-        }))
+        applyStep1ValidationErrors(res1.errors)
         if (!res1.valid) {
-          const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-          setNavigationError(msg)
+          const firstEntry = Object.entries(res1.errors)[0]
+          const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+          if (currentStep === 2) {
+            clearCopyErrorState()
+          } else if (currentStep === 3) {
+            setVisualFieldErrors({})
+            setVisualGenerationError(null)
+          }
+          applyNavigationBlocker({
+            owningStep: 1,
+            fieldKey: firstEntry?.[0],
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         if (!generatedCopy) {
@@ -2894,13 +3088,23 @@ export function useAdStudio(
           setCopyFieldErrors({})
           setCopyGenerationError(msg)
           setCopyGenerationErrorDetails(null)
-          setNavigationError(msg)
+          if (currentStep === 3) {
+            setVisualFieldErrors({})
+            setVisualGenerationError(null)
+          }
+          applyNavigationBlocker({
+            owningStep: 2,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         const res2 = validateConfigStep2(editableCopy)
         setCopyFieldErrors(res2.errors)
         if (!res2.valid) {
-          const msg = Object.values(res2.errors)[0]
+          const firstEntry = Object.entries(res2.errors)[0]
+          const firstFieldKey = firstEntry?.[0]
+          const msg = firstEntry?.[1]
           setCopyGenerationError(msg)
           setCopyGenerationErrorDetails(null)
           if (res2.errors.backgroundPrompt) {
@@ -2909,28 +3113,52 @@ export function useAdStudio(
               backgroundPrompt: res2.errors.backgroundPrompt
             }))
           }
-          setNavigationError(msg)
+          applyNavigationBlocker({
+            owningStep:
+              currentStep === 3 && firstFieldKey === "backgroundPrompt"
+                ? 3
+                : 2,
+            fieldKey: firstFieldKey,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         clearCopyErrorState()
-        setNavigationError(null)
+        clearNavigationBlockerState()
         setCurrentStep(3)
         return true
       }
 
       if (step === 4) {
         if (isGeneratingVisualRef.current) {
-          setNavigationError("Please wait for background generation to finish before continuing.")
+          if (currentStep === 2) {
+            clearCopyErrorState()
+          }
+          applyNavigationBlocker({
+            owningStep: 3,
+            message: "Please wait for background generation to finish before continuing.",
+            source: "navigation"
+          })
           return false
         }
         const res1 = validateConfigStep1(config)
-        setValidationErrors(prev => ({
-          ...prev,
-          ...res1.errors
-        }))
+        applyStep1ValidationErrors(res1.errors)
         if (!res1.valid) {
-          const msg = Object.values(res1.errors)[0] || "Please fix required Step 1 fields."
-          setNavigationError(msg)
+          const firstEntry = Object.entries(res1.errors)[0]
+          const msg = firstEntry?.[1] || "Please fix required Step 1 fields."
+          if (currentStep === 2) {
+            clearCopyErrorState()
+          } else if (currentStep === 3) {
+            setVisualFieldErrors({})
+            setVisualGenerationError(null)
+          }
+          applyNavigationBlocker({
+            owningStep: 1,
+            fieldKey: firstEntry?.[0],
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         if (!generatedCopy) {
@@ -2938,19 +3166,35 @@ export function useAdStudio(
           setCopyFieldErrors({})
           setCopyGenerationError(msg)
           setCopyGenerationErrorDetails(null)
-          setNavigationError(msg)
+          if (currentStep === 3) {
+            setVisualFieldErrors({})
+            setVisualGenerationError(null)
+          }
+          applyNavigationBlocker({
+            owningStep: 2,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
-        if (currentStep === 2) {
+        if (currentStep !== 3) {
           const res2First = validateConfigStep2(editableCopy)
           setCopyFieldErrors(res2First.errors)
           if (!res2First.valid) {
-            const msg = Object.values(res2First.errors)[0]
+            const firstEntry = Object.entries(res2First.errors)[0]
+            const msg = firstEntry?.[1]
             setCopyGenerationError(msg)
             setCopyGenerationErrorDetails(null)
-            setNavigationError(msg)
+            setVisualFieldErrors({})
+            applyNavigationBlocker({
+              owningStep: 2,
+              fieldKey: firstEntry?.[0],
+              message: msg,
+              source: "navigation"
+            })
             return false
           }
+          clearCopyErrorState()
         }
         const res3 = validateConfigStep3({
           backgroundPrompt: editableCopy.backgroundPrompt,
@@ -2961,36 +3205,53 @@ export function useAdStudio(
         })
         setVisualFieldErrors(res3.errors)
         if (!res3.valid) {
-          const msg = Object.values(res3.errors)[0]
+          const firstEntry = Object.entries(res3.errors)[0]
+          const firstFieldKey = firstEntry?.[0]
+          const msg = firstEntry?.[1]
           setVisualGenerationError(msg)
-          setNavigationError(msg)
+          applyNavigationBlocker({
+            owningStep:
+              currentStep !== 3 && firstFieldKey === "backgroundPrompt"
+                ? 2
+                : 3,
+            fieldKey: firstFieldKey,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         const res2 = validateConfigStep2(editableCopy)
-        setCopyFieldErrors(res2.errors)
         if (!res2.valid) {
-          const msg = Object.values(res2.errors)[0]
-          setCopyGenerationError(msg)
-          setCopyGenerationErrorDetails(null)
-          setNavigationError(msg)
+          applyStep2NavigationFailure(res2.errors, {
+            clearVisualErrorWhenStep2Owned: currentStep === 3
+          })
           return false
         }
+        clearCopyErrorState()
         if (!selectedBackground) {
           const msg = "Please generate a background image before proceeding to composition."
           setVisualGenerationError(msg)
-          setNavigationError(msg)
+          applyNavigationBlocker({
+            owningStep: 3,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         if ((isVisualPromptStale || isVisualFormatStale) && !staleVisualAcknowledged) {
           const msg =
             "The background prompt or creative format changed since this background was generated. Regenerate, revert, or confirm keeping the selected background."
           setVisualGenerationError(msg)
-          setNavigationError(msg)
+          applyNavigationBlocker({
+            owningStep: 3,
+            message: msg,
+            source: "navigation"
+          })
           return false
         }
         clearCopyErrorState()
         setVisualGenerationError(null)
-        setNavigationError(null)
+        clearNavigationBlockerState()
         setCurrentStep(4)
         return true
       }
@@ -2998,7 +3259,11 @@ export function useAdStudio(
       return false
     },
     [
+      applyNavigationBlocker,
+      applyStep1ValidationErrors,
+      applyStep2NavigationFailure,
       clearCopyErrorState,
+      clearNavigationBlockerState,
       config,
       currentStep,
       editableCopy,
@@ -3048,7 +3313,7 @@ export function useAdStudio(
     setProductImage(initialAsset)
     setLogoImage(initialAsset)
     setValidationErrors({})
-    setNavigationError(null)
+    clearNavigationBlockerState()
     setCopyProvider(resolvedDefaultCopyProvider)
     setCopyModel(resolvedDefaultCopyModel)
     setGeneratedCopy(null)
@@ -3076,6 +3341,7 @@ export function useAdStudio(
     setLastBatchExportSummary(null)
   }, [
     clearCopyErrorState,
+    clearNavigationBlockerState,
     clearPendingCopyRequest,
     clearPendingVisualRequest,
     flushPendingRevokeTimers,
@@ -3090,6 +3356,7 @@ export function useAdStudio(
     logoImage,
     validationErrors,
     navigationError,
+    navigationBlocker,
     // Step 2 copy generation state
     copyProvider,
     copyModel,
