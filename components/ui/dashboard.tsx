@@ -186,8 +186,8 @@ export const Dashboard: FC<DashboardProps> = ({ children }) => {
           aria-label="Workspace navigation"
           aria-hidden={!showSidebar}
           className={cn(
-            "hidden shrink-0 overflow-hidden duration-200 md:flex dark:border-none",
-            showSidebar ? "border-r-2" : "border-r-0"
+            "bg-card hidden shrink-0 overflow-hidden duration-200 md:flex",
+            showSidebar ? "border-r" : "border-r-0"
           )}
           style={{
             width: showSidebar ? `${SIDEBAR_WIDTH}px` : "0px"
@@ -253,10 +253,10 @@ export const Dashboard: FC<DashboardProps> = ({ children }) => {
         </Sheet>
       )}
 
-      <div className="bg-muted/50 relative flex h-full min-h-0 min-w-0 flex-1 flex-col md:flex-row">
+      <div className="bg-background relative flex h-full min-h-0 min-w-0 flex-1 flex-col md:flex-row">
         <div
           data-testid="dashboard-sidebar-toggle-bar"
-          className="border-border/60 bg-background/80 flex shrink-0 items-center justify-between border-b px-2 py-1.5 md:w-10 md:flex-col md:justify-start md:border-b-0 md:border-r md:bg-transparent md:px-1 md:py-2.5"
+          className="border-border bg-card flex shrink-0 items-center justify-between border-b px-2 py-1.5 md:w-10 md:flex-col md:justify-start md:border-b-0 md:border-r md:px-1 md:py-2.5"
           onDragEnter={handleShellControlDragBoundary}
           onDragOver={handleShellControlDragBoundary}
           onDragLeave={handleShellControlDragBoundary}
@@ -322,7 +322,7 @@ export const Dashboard: FC<DashboardProps> = ({ children }) => {
           onDragLeave={handleDragLeave}
         >
           {isDragging ? (
-            <div className="flex h-full items-center justify-center bg-black/50 text-2xl text-white">
+            <div className="bg-foreground/30 text-primary-foreground flex h-full items-center justify-center text-2xl backdrop-blur-[2px]">
               drop file here
             </div>
           ) : (

@@ -49,7 +49,25 @@ module.exports = {
         card: {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))'
+        },
+        'brand-gold': {
+          DEFAULT: 'hsl(var(--brand-gold))',
+          hover: 'hsl(var(--brand-gold-hover))',
+          foreground: 'hsl(var(--brand-gold-foreground))',
+          text: 'hsl(var(--brand-gold-text))',
+          subtle: 'hsl(var(--brand-gold-subtle))'
+        },
+        'brand-blue': {
+          DEFAULT: 'hsl(var(--brand-blue))',
+          strong: 'hsl(var(--brand-blue-strong))',
+          foreground: 'hsl(var(--brand-blue-foreground))',
+          subtle: 'hsl(var(--brand-blue-subtle))'
         }
+      },
+      boxShadow: {
+        surface: '0 1px 2px 0 rgba(32, 38, 51, 0.04)',
+        elevated:
+          '0 6px 18px -4px rgba(32, 38, 51, 0.08), 0 2px 6px -1px rgba(32, 38, 51, 0.04)'
       },
       borderRadius: {
         lg: 'var(--radius)',

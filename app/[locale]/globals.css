@@ -7,16 +7,16 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: #ccc;
-  border-radius: 10px;
+  background-color: hsl(var(--muted-foreground) / 0.3);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: #aaa;
+  background-color: hsl(var(--muted-foreground) / 0.5);
 }
 
 ::-webkit-scrollbar-track:hover {
-  background-color: #f2f2f2;
+  background-color: hsl(var(--secondary));
 }
 
 ::-webkit-scrollbar-corner {
@@ -30,67 +30,49 @@
 
 @layer base {
   :root {
-    --background: 0 0% 100%;
-    --foreground: 0 0% 3.9%;
+    color-scheme: light;
 
-    --muted: 0 0% 96.1%;
-    --muted-foreground: 0 0% 45.1%;
+    --background: 220 23.1% 97.5%;
+    --foreground: 221.1 22.9% 16.3%;
+
+    --muted: 216 21.7% 95.5%;
+    --muted-foreground: 218.6 13.3% 41.2%;
 
     --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 3.9%;
+    --popover-foreground: 221.1 22.9% 16.3%;
 
     --card: 0 0% 100%;
-    --card-foreground: 0 0% 3.9%;
+    --card-foreground: 221.1 22.9% 16.3%;
 
-    --border: 0 0% 89.8%;
-    --input: 0 0% 89.8%;
+    --border: 216 21.7% 91%;
+    --input: 216 21.7% 86.5%;
 
-    --primary: 0 0% 9%;
-    --primary-foreground: 0 0% 98%;
+    --primary: 221.1 22.9% 16.3%;
+    --primary-foreground: 0 0% 100%;
 
-    --secondary: 0 0% 96.1%;
-    --secondary-foreground: 0 0% 9%;
+    --secondary: 216 21.7% 95.5%;
+    --secondary-foreground: 221.1 22.9% 16.3%;
 
-    --accent: 0 0% 96.1%;
-    --accent-foreground: 0 0% 9%;
+    --accent: 216 21.7% 95.5%;
+    --accent-foreground: 221.1 22.9% 16.3%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
+    --destructive: 0 56.8% 51%;
+    --destructive-foreground: 0 0% 100%;
 
-    --ring: 0 0% 63.9%;
+    --ring: 213.5 44.3% 50%;
+
+    --brand-gold: 37.9 49.1% 54.5%;
+    --brand-gold-hover: 37.9 46% 48.6%;
+    --brand-gold-foreground: 221.1 22.9% 16.3%;
+    --brand-gold-text: 39 60.2% 32.5%;
+    --brand-gold-subtle: 40 64.3% 94.5%;
+
+    --brand-blue: 213.5 44.3% 50%;
+    --brand-blue-strong: 213.6 47.6% 44.1%;
+    --brand-blue-foreground: 0 0% 100%;
+    --brand-blue-subtle: 212.3 56.5% 95.5%;
 
     --radius: 0.5rem;
-  }
-
-  .dark {
-    --background: 0 0% 3.9%;
-    --foreground: 0 0% 98%;
-
-    --muted: 0 0% 14.9%;
-    --muted-foreground: 0 0% 63.9%;
-
-    --popover: 0 0% 3.9%;
-    --popover-foreground: 0 0% 98%;
-
-    --card: 0 0% 3.9%;
-    --card-foreground: 0 0% 98%;
-
-    --border: 0 0% 14.9%;
-    --input: 0 0% 14.9%;
-
-    --primary: 0 0% 98%;
-    --primary-foreground: 0 0% 9%;
-
-    --secondary: 0 0% 14.9%;
-    --secondary-foreground: 0 0% 98%;
-
-    --accent: 0 0% 14.9%;
-    --accent-foreground: 0 0% 98%;
-
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 85.7% 97.3%;
-
-    --ring: 0 0% 14.9%;
   }
 }
 
@@ -99,6 +81,6 @@
     @apply border-border;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground antialiased;
   }
 }
