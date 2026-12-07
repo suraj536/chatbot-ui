@@ -29,7 +29,6 @@ import {
 import {
   IconAlertCircle,
   IconArrowRight,
-  IconCheck,
   IconChevronDown,
   IconChevronUp,
   IconPhoto,
@@ -326,19 +325,30 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
     }
   }
 
+  const populatedCommercialCount =
+    COMMERCIAL_TEXT_FIELDS.reduce(
+      (count, field) => (config[field.key].trim() ? count + 1 : count),
+      0
+    ) + (config.productFeatures.length > 0 ? 1 : 0)
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* 1. Core Product Info */}
-      <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-lg font-semibold">
-            Product Information
-          </CardTitle>
-          <CardDescription>
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold tracking-tight">
+              Product Information
+            </CardTitle>
+            <Badge variant="gold" className="text-[11px] font-medium">
+              Required
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
             Specify your product details. AdCraft uses these to generate targeted advertising copy and visual concepts.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-5">
           {/* Product Name */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -431,19 +441,29 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       </Card>
 
       {/* 2. Format & Strategy */}
-      <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-lg font-semibold">
-            Creative Format & Strategy
-          </CardTitle>
-          <CardDescription>
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold tracking-tight">
+              Creative Format & Strategy
+            </CardTitle>
+            <Badge variant="blue" className="text-[11px] font-medium">
+              {AD_FORMATS[config.format].label}
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
             Choose the target canvas aspect ratio, publishing platform, and tone of voice.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5">
+        <CardContent className="space-y-5 pt-5">
           {/* Format Selection Cards */}
-          <div className="space-y-2">
-            <Label>Creative Format</Label>
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <Label>Creative Format</Label>
+              <span className="text-muted-foreground text-xs">
+                {AD_FORMATS[config.format].width} × {AD_FORMATS[config.format].height} px
+              </span>
+            </div>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {(Object.keys(AD_FORMATS) as AdFormatName[]).map(formatKey => {
                 const format = AD_FORMATS[formatKey]
@@ -453,21 +473,22 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                   <button
                     key={formatKey}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={() => onConfigChange("format", formatKey)}
                     className={cn(
-                      "hover:border-primary/50 flex flex-col items-center justify-between rounded-lg border-2 p-3 text-left transition-all",
+                      "ring-offset-background focus-visible:ring-ring flex flex-col items-center justify-between rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                       isSelected
-                        ? "border-primary bg-primary/5 shadow-sm"
-                        : "border-border bg-card"
+                        ? "border-brand-gold bg-brand-gold-subtle/60 shadow-surface ring-brand-gold/25 ring-1"
+                        : "border-border bg-card hover:border-brand-blue/50 hover:bg-secondary/40"
                     )}
                   >
                     <div className="mb-2 flex h-14 w-full items-center justify-center">
                       <div
                         className={cn(
-                          "rounded border-2 transition-all",
+                          "rounded border-2 transition-colors",
                           isSelected
-                            ? "border-primary bg-primary/20"
-                            : "border-muted-foreground/30 bg-muted/40",
+                            ? "border-brand-gold bg-brand-gold/20"
+                            : "border-border bg-secondary/70",
                           formatKey === "square" && "size-10",
                           formatKey === "portrait" && "h-12 w-9",
                           formatKey === "story" && "h-14 w-8",
@@ -476,7 +497,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       />
                     </div>
                     <div className="w-full text-center">
-                      <p className="text-xs font-semibold leading-tight">{format.label}</p>
+                      <p className="text-foreground text-xs font-semibold leading-tight">
+                        {format.label}
+                      </p>
                       <p className="text-muted-foreground mt-0.5 text-[11px]">
                         {format.width}×{format.height}
                       </p>
@@ -496,7 +519,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 id="platformSelect"
                 value={config.platform}
                 onChange={e => onConfigChange("platform", e.target.value as AdPlatform)}
-                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 {AD_PLATFORMS.map(p => (
                   <option key={p} value={p} className="capitalize">
@@ -513,7 +536,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 id="toneSelect"
                 value={config.tone}
                 onChange={e => onConfigChange("tone", e.target.value as AdTone)}
-                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 {AD_TONES.map(t => (
                   <option key={t} value={t} className="capitalize">
@@ -527,21 +550,28 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       </Card>
 
       {/* 3. Visual Assets (Product Image & Logo) */}
-      <Card>
-        <CardHeader className="pb-4">
-          <CardTitle className="text-lg font-semibold">
-            Visual Assets
-          </CardTitle>
-          <CardDescription>
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold tracking-tight">
+              Visual Assets
+            </CardTitle>
+            <Badge variant="outline" className="text-[11px] font-normal">
+              Optional Cutouts
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
             Upload your isolated product photography and optional brand logo. Images are stored securely in browser memory only.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-5 pt-5">
           {/* Product Image Uploader */}
           <div className="space-y-2">
             <Label className="flex flex-wrap items-center justify-between gap-2">
               <span>Product Image</span>
-              <span className="text-muted-foreground text-xs">PNG, JPEG, WebP (Max 10MB)</span>
+              <span className="text-muted-foreground text-xs font-normal">
+                PNG, JPEG, WebP (Max 10MB)
+              </span>
             </Label>
 
             <input
@@ -560,12 +590,12 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             />
 
             {productImage.dataUrl ? (
-              <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="flex items-center space-x-3 overflow-hidden">
+              <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5">
+                <div className="flex min-w-0 items-center space-x-3 overflow-hidden">
                   <div
                     data-testid="step1-product-preview-frame"
                     style={CHECKERBOARD_PREVIEW_STYLE}
-                    className="bg-background relative size-14 shrink-0 overflow-hidden rounded-md border"
+                    className="border-border bg-card shadow-surface relative size-14 shrink-0 overflow-hidden rounded-md border"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -574,7 +604,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       className="size-full object-contain"
                     />
                   </div>
-                  <div className="min-w-0 space-y-0.5">
+                  <div className="min-w-0 space-y-1">
                     <p className="truncate text-sm font-medium">
                       {productImage.name || "Product image"}
                     </p>
@@ -585,7 +615,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                         : ""}
                     </p>
                     {typeof productImage.hasAlpha === "boolean" && (
-                      <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                      <Badge
+                        variant={productImage.hasAlpha ? "blue" : "outline"}
+                        className="h-4 px-1.5 text-[10px] font-medium"
+                      >
                         {productImage.hasAlpha ? "Transparent Cutout" : "Opaque Photo"}
                       </Badge>
                     )}
@@ -606,9 +639,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                     variant="ghost"
                     size="sm"
                     onClick={onProductImageRemove}
-                    className="text-destructive hover:bg-destructive/10 h-8"
+                    className="text-destructive hover:bg-destructive/10 h-8 text-xs"
                   >
-                    <IconTrash className="mr-1 size-4" />
+                    <IconTrash aria-hidden="true" className="mr-1 size-4" />
                     Remove
                   </Button>
                 </div>
@@ -638,15 +671,17 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 onDrop={handleProductDrop}
                 onClick={() => productFileInputRef.current?.click()}
                 className={cn(
-                  "hover:bg-muted/30 ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
-                  isDraggingProduct ? "border-primary bg-primary/5" : "border-muted-foreground/25",
+                  "ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+                  isDraggingProduct
+                    ? "border-brand-gold bg-brand-gold-subtle/50"
+                    : "border-border bg-secondary/35 hover:border-brand-blue/60 hover:bg-secondary/60",
                   validationErrors.productImage && "border-destructive bg-destructive/5"
                 )}
               >
-                <span className="bg-muted mb-2 flex size-10 items-center justify-center rounded-full">
-                  <IconUpload aria-hidden="true" className="text-muted-foreground size-5" />
+                <span className="border-border bg-card text-brand-blue-strong shadow-surface mb-2.5 flex size-10 items-center justify-center rounded-full border">
+                  <IconUpload aria-hidden="true" className="size-5" />
                 </span>
-                <span className="text-sm font-medium">
+                <span className="text-foreground text-sm font-medium">
                   Click to upload product image or drag and drop
                 </span>
                 <span className="text-muted-foreground mt-1 text-xs">
@@ -671,7 +706,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
           <div className="space-y-2">
             <Label className="flex flex-wrap items-center justify-between gap-2">
               <span>Brand Logo (Optional)</span>
-              <span className="text-muted-foreground text-xs">PNG, JPEG, WebP (Max 10MB)</span>
+              <span className="text-muted-foreground text-xs font-normal">
+                PNG, JPEG, WebP (Max 10MB)
+              </span>
             </Label>
 
             <input
@@ -690,9 +727,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             />
 
             {logoImage.dataUrl ? (
-              <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
-                <div className="flex items-center space-x-3 overflow-hidden">
-                  <div className="bg-background relative size-12 shrink-0 overflow-hidden rounded-md border">
+              <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3.5">
+                <div className="flex min-w-0 items-center space-x-3 overflow-hidden">
+                  <div className="border-border bg-card shadow-surface relative size-12 shrink-0 overflow-hidden rounded-md border">
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
                       src={logoImage.dataUrl}
@@ -700,7 +737,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       className="size-full object-contain"
                     />
                   </div>
-                  <div className="min-w-0">
+                  <div className="min-w-0 space-y-0.5">
                     <p className="truncate text-sm font-medium">
                       {logoImage.name || "Brand logo"}
                     </p>
@@ -709,16 +746,27 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                     </p>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={onLogoImageRemove}
-                  className="text-destructive hover:bg-destructive/10 shrink-0"
-                >
-                  <IconTrash className="mr-1 size-4" />
-                  Remove
-                </Button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => logoFileInputRef.current?.click()}
+                    className="h-8 text-xs"
+                  >
+                    Replace
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={onLogoImageRemove}
+                    className="text-destructive hover:bg-destructive/10 h-8 text-xs"
+                  >
+                    <IconTrash aria-hidden="true" className="mr-1 size-4" />
+                    Remove
+                  </Button>
+                </div>
               </div>
             ) : (
               <button
@@ -745,16 +793,22 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 onDrop={handleLogoDrop}
                 onClick={() => logoFileInputRef.current?.click()}
                 className={cn(
-                  "hover:bg-muted/30 ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
-                  isDraggingLogo ? "border-primary bg-primary/5" : "border-muted-foreground/25",
+                  "ring-offset-background focus-visible:ring-ring flex w-full cursor-pointer flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+                  isDraggingLogo
+                    ? "border-brand-gold bg-brand-gold-subtle/50"
+                    : "border-border bg-secondary/35 hover:border-brand-blue/60 hover:bg-secondary/60",
                   validationErrors.logoImage && "border-destructive bg-destructive/5"
                 )}
               >
-                <span className="bg-muted mb-1 flex size-8 items-center justify-center rounded-full">
-                  <IconPhoto aria-hidden="true" className="text-muted-foreground size-4" />
+                <span className="border-border bg-card text-muted-foreground shadow-surface mb-1.5 flex size-8 items-center justify-center rounded-full border">
+                  <IconPhoto aria-hidden="true" className="size-4" />
                 </span>
-                <span className="text-xs font-medium">Upload brand logo (Optional)</span>
-                <span className="text-muted-foreground text-[11px]">Transparent PNG works best</span>
+                <span className="text-foreground text-xs font-medium">
+                  Upload brand logo (Optional)
+                </span>
+                <span className="text-muted-foreground text-[11px]">
+                  Transparent PNG works best
+                </span>
               </button>
             )}
 
@@ -773,10 +827,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       </Card>
 
       {/* 4. Optional Campaign & Commercial Details */}
-      <Card>
-        <CardHeader className="pb-4">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className={cn("pb-4", showAdvanced && "border-border/70 border-b")}>
           <div className="space-y-1.5">
-            <CardTitle className="text-lg font-semibold">
+            <CardTitle className="text-base font-semibold tracking-tight">
               <button
                 type="button"
                 aria-expanded={showAdvanced}
@@ -785,20 +839,27 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 className="ring-offset-background focus-visible:ring-ring flex w-full items-center justify-between gap-2 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 <span>Commercial Details & Campaign Settings</span>
-                {showAdvanced ? (
-                  <IconChevronUp
-                    aria-hidden="true"
-                    className="text-muted-foreground size-5 shrink-0"
-                  />
-                ) : (
-                  <IconChevronDown
-                    aria-hidden="true"
-                    className="text-muted-foreground size-5 shrink-0"
-                  />
-                )}
+                <span className="flex shrink-0 items-center gap-2">
+                  {populatedCommercialCount > 0 && (
+                    <Badge variant="blue" className="text-[10px] font-medium">
+                      {populatedCommercialCount} filled
+                    </Badge>
+                  )}
+                  {showAdvanced ? (
+                    <IconChevronUp
+                      aria-hidden="true"
+                      className="text-muted-foreground size-5 shrink-0"
+                    />
+                  ) : (
+                    <IconChevronDown
+                      aria-hidden="true"
+                      className="text-muted-foreground size-5 shrink-0"
+                    />
+                  )}
+                </span>
               </button>
             </CardTitle>
-            <CardDescription>
+            <CardDescription className="text-xs">
               Optional promotional offers, pricing, brand name, and custom call to action.
             </CardDescription>
           </div>
@@ -807,7 +868,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
           <CardContent
             ref={commercialPanelRef}
             id="commercial-details-panel"
-            className="space-y-4 pt-0"
+            className="space-y-4 pt-5"
           >
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {COMMERCIAL_TEXT_FIELDS.map(field => {
@@ -903,7 +964,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                           type="button"
                           data-feature-remove="true"
                           onClick={() => handleRemoveFeature(index)}
-                          className="hover:bg-muted focus-visible:ring-ring text-muted-foreground hover:text-foreground rounded-full p-0.5 focus-visible:outline-none focus-visible:ring-2"
+                          className="hover:bg-secondary focus-visible:ring-ring text-muted-foreground hover:text-foreground rounded-full p-0.5 focus-visible:outline-none focus-visible:ring-2"
                           title="Remove feature"
                           aria-label={`Remove feature ${feat}`}
                         >
@@ -931,7 +992,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       </Card>
 
       {/* 5. Advance Step Action */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+      <div className="border-border bg-card shadow-surface flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
         <p className="text-muted-foreground text-xs">
           Step 1 of 4: Setup parameters before generating AI advertising copy.
         </p>

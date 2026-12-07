@@ -27,8 +27,19 @@ import { AdStudioCopyStep } from "./ad-studio-copy-step"
 import { AdStudioVisualStep } from "./ad-studio-visual-step"
 import { AdStudioComposeStep } from "./ad-studio-compose-step"
 import { AdCanvasPreview } from "./ad-canvas-preview"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  AlertDialogTrigger
+} from "@/components/ui/alert-dialog"
 import {
   Card,
   CardContent,
@@ -40,9 +51,12 @@ import {
   IconAlertCircle,
   IconArrowLeft,
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
   IconFileText,
   IconPhoto,
   IconPalette,
+  IconRefresh,
   IconSparkles,
   IconLayersIntersect,
   IconX
@@ -150,7 +164,8 @@ export const AdStudio: FC<AdStudioProps> = ({
     handleNextStep,
     handlePrevStep,
     goToStep,
-    clearNavigationError
+    clearNavigationError,
+    reset
   } = useAdStudio(undefined, {
     defaultCopyProvider,
     defaultCopyModel,
@@ -179,14 +194,20 @@ export const AdStudio: FC<AdStudioProps> = ({
   const studioScrollRef = useRef<HTMLDivElement | null>(null)
   const stepHeadingRef = useRef<HTMLHeadingElement | null>(null)
   const navigationAlertRef = useRef<HTMLDivElement | null>(null)
+  const resetTriggerRef = useRef<HTMLButtonElement | null>(null)
   const previousStepRef = useRef<number>(currentStep)
   const prevValidationAnnouncementSeqRef = useRef<number>(0)
   const prevCopyGenerateAttemptSeqRef = useRef<number>(0)
+  const pendingResetFocusRef = useRef<boolean>(false)
+  const suppressNextResetStepAnnouncementRef = useRef<boolean>(false)
   const pendingRecoveryRef = useRef<{
     owningStep: 1 | 2 | 3 | 4
     fieldKey?: string
     message: string
   } | null>(null)
+  const [isResetDialogOpen, setIsResetDialogOpen] = useState<boolean>(false)
+  const [isMobilePreviewCollapsed, setIsMobilePreviewCollapsed] =
+    useState<boolean>(false)
   const [activeRecoveryTarget, setActiveRecoveryTarget] = useState<{
     owningStep: 1 | 2 | 3 | 4
     fieldKey?: string
@@ -206,6 +227,7 @@ export const AdStudio: FC<AdStudioProps> = ({
   const [copyGenerateAttemptSeq, setCopyGenerateAttemptSeq] =
     useState<number>(0)
   const stepSectionIdPrefix = useId()
+  const artboardContentId = `${stepSectionIdPrefix}-artboard-content`
 
   const clearPendingRecovery = useCallback(() => {
     pendingRecoveryRef.current = null
@@ -302,11 +324,27 @@ export const AdStudio: FC<AdStudioProps> = ({
 
   const currentFormat = AD_FORMATS[config.format]
   const isLandscape = config.format === "landscape"
-  const isLandscapeRightCopy =
-    isLandscape && compositionStyling.textPlacement === "right"
+  const blueprintTextPlacement = compositionStyling.textPlacement || "bottom"
+  const blueprintProductPlacement =
+    compositionStyling.productPlacement || "center"
+  const hasBlueprintBackdrop = Boolean(
+    activeVariationBackground ||
+      (compositionStyling.useSolidBackground &&
+        compositionStyling.backgroundColor)
+  )
   const previewTextColor =
     compositionStyling.customTextColor ||
-    (compositionStyling.textColor === "dark" ? "#1A1A1A" : undefined)
+    (compositionStyling.textColor === "dark"
+      ? "#202633"
+      : hasBlueprintBackdrop
+        ? "#FFFFFF"
+        : undefined)
+  const blueprintFramePadding =
+    compositionStyling.spacing === "compact"
+      ? "p-3"
+      : compositionStyling.spacing === "relaxed"
+        ? "p-5"
+        : "p-4"
   const showNavigationAlert =
     Boolean(navigationError) &&
     !(currentStep === 2 && navigationError === copyGenerationError) &&
@@ -372,6 +410,31 @@ export const AdStudio: FC<AdStudioProps> = ({
     clearPendingRecovery()
     clearNavigationError()
   }, [clearNavigationError, clearPendingRecovery])
+
+  const handleConfirmResetStudio = useCallback(() => {
+    pendingResetFocusRef.current = true
+    suppressNextResetStepAnnouncementRef.current = currentStep !== 1
+    clearPendingRecovery()
+    setStep1ValidationAttempt(0)
+    setStep2ValidationAttempt(0)
+    setStep3ValidationAttempt(0)
+    setValidationAnnouncementSeq(0)
+    setCopyGenerateAttemptSeq(0)
+    prevValidationAnnouncementSeqRef.current = 0
+    prevCopyGenerateAttemptSeqRef.current = 0
+    reset()
+    setIsResetDialogOpen(false)
+    if (studioScrollRef.current) {
+      studioScrollRef.current.scrollTop = 0
+    }
+    setStepAnnouncement(prev => ({
+      text: "Studio workspace reset. Step 1 of 4: Configuration & Assets",
+      seq: prev.seq + 1
+    }))
+    if (currentStep === 1) {
+      stepHeadingRef.current?.focus()
+    }
+  }, [clearPendingRecovery, currentStep, reset])
 
   const steps = [
     {
@@ -476,6 +539,12 @@ export const AdStudio: FC<AdStudioProps> = ({
     setStep1ValidationAttempt(0)
     setStep2ValidationAttempt(0)
     setStep3ValidationAttempt(0)
+
+    if (suppressNextResetStepAnnouncementRef.current) {
+      suppressNextResetStepAnnouncementRef.current = false
+      stepHeadingRef.current?.focus()
+      return
+    }
 
     setStepAnnouncement(prev => ({
       text: `Step ${activeStepNumber} of ${totalSteps}: ${activeStepTitle}`,
@@ -607,53 +676,114 @@ export const AdStudio: FC<AdStudioProps> = ({
       onDragOver={handleStudioDragBoundary}
       onDragLeave={handleStudioDragBoundary}
       onDrop={handleStudioDragBoundary}
-      className="relative flex size-full min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
+      className="bg-background relative flex size-full min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden p-4 sm:p-6 lg:p-8"
     >
-      {/* Studio Header */}
-      <div className="mb-6 flex flex-col justify-between gap-4 border-b pb-5 md:flex-row md:items-center">
-        <div>
-          <div className="mb-2 flex items-center gap-2">
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => router.push(`/${workspaceId}/chat`)}
-              className="text-muted-foreground hover:text-foreground h-8 px-2 text-xs"
-            >
-              <IconArrowLeft className="mr-1.5 size-3.5" />
-              Back to Chat
-            </Button>
-            <span className="text-muted-foreground text-xs">•</span>
-            <span className="text-muted-foreground text-xs">
-              {selectedWorkspace?.name || "Workspace"}
-            </span>
+      <div className="mx-auto flex w-full max-w-[1440px] flex-col">
+      <AlertDialog
+        open={isResetDialogOpen}
+        onOpenChange={open => {
+          setIsResetDialogOpen(open)
+          if (open) {
+            pendingResetFocusRef.current = false
+          }
+        }}
+      >
+        {/* Compact Studio Command Header */}
+        <header
+          aria-label="Studio workspace header"
+          className="border-border bg-card shadow-surface mb-4 flex flex-col justify-between gap-3 rounded-xl border px-4 py-3 sm:px-5 lg:flex-row lg:items-center"
+        >
+          <div className="min-w-0">
+            <div className="mb-1 flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => router.push(`/${workspaceId}/chat`)}
+                className="text-muted-foreground hover:text-foreground h-7 px-2 text-xs"
+              >
+                <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
+                Back to Chat
+              </Button>
+              <span aria-hidden="true" className="text-muted-foreground text-xs">
+                /
+              </span>
+              <span className="text-muted-foreground max-w-[200px] truncate text-xs font-medium">
+                {selectedWorkspace?.name || "Workspace"}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-foreground text-lg font-bold tracking-tight sm:text-xl">
+                AdCraft Advertisement Studio
+              </h1>
+              <Badge
+                variant="gold"
+                className="gap-1 px-2 py-0.5 text-[11px] font-medium"
+              >
+                <IconSparkles aria-hidden="true" className="size-3" />
+                AI Powered
+              </Badge>
+            </div>
+            <p className="text-muted-foreground mt-0.5 text-xs">
+              Create high-converting, export-ready advertisements with AI copy, visual generation, and canvas composition.
+            </p>
           </div>
-          <div className="flex items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-              AdCraft Advertisement Studio
-            </h1>
-            <Badge variant="secondary" className="gap-1 px-2 py-0.5 text-xs font-medium">
-              <IconSparkles className="size-3 text-amber-500" />
-              AI Powered
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="blue" className="text-xs font-medium">
+              Format: {currentFormat.label}
             </Badge>
+            <Badge variant="outline" className="text-xs capitalize">
+              Platform: {config.platform}
+            </Badge>
+            <AlertDialogTrigger asChild>
+              <Button
+                ref={resetTriggerRef}
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1.5 text-xs"
+              >
+                <IconRefresh aria-hidden="true" className="size-3.5" />
+                Reset Studio
+              </Button>
+            </AlertDialogTrigger>
           </div>
-          <p className="text-muted-foreground mt-1 text-sm">
-            Create high-converting, export-ready advertisements with multi-model AI copy, visual generation, and canvas composition.
-          </p>
-        </div>
+        </header>
 
-        <div className="flex items-center gap-2">
-          <Badge variant="outline" className="text-xs">
-            Format: {currentFormat.label}
-          </Badge>
-          <Badge variant="outline" className="text-xs capitalize">
-            Platform: {config.platform}
-          </Badge>
-        </div>
-      </div>
+        <AlertDialogContent
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            if (pendingResetFocusRef.current) {
+              pendingResetFocusRef.current = false
+              stepHeadingRef.current?.focus()
+              return
+            }
+            resetTriggerRef.current?.focus()
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset Studio workspace?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will clear your current configuration, uploaded assets, generated copy, background visuals, and variations, and return you to Step 1.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel type="button">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              type="button"
+              onClick={handleConfirmResetStudio}
+              className={buttonVariants({ variant: "destructive" })}
+            >
+              Confirm Reset
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
-      {/* Stepper Header */}
-      <nav aria-label="Advertisement Studio progress" className="mb-8">
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {/* Compact Four-Step Pipeline */}
+      <nav aria-label="Advertisement Studio progress" className="mb-6">
+        <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
           {steps.map(step => {
             const Icon = step.icon
             const isCurrent = step.status === "current"
@@ -687,42 +817,60 @@ export const AdStudio: FC<AdStudioProps> = ({
                   }
                 }}
                 className={cn(
-                  "focus-visible:ring-ring focus-visible:ring-offset-background relative flex items-center gap-3 rounded-lg border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70",
-                  isCurrent && "border-primary bg-primary/5 shadow-sm",
-                  isCompleted && "border-border bg-muted/20 hover:border-primary/40 cursor-pointer",
+                  "focus-visible:ring-ring focus-visible:ring-offset-background shadow-surface relative flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-65",
+                  isCurrent &&
+                    "border-brand-gold bg-brand-gold-subtle/70 ring-brand-gold/30 ring-1",
+                  isCompleted &&
+                    "border-border bg-card hover:border-brand-blue/60 cursor-pointer",
                   !isCurrent &&
-                  !isCompleted &&
-                  isNavigable &&
-                  "border-border/60 bg-muted/10 hover:border-primary/40 cursor-pointer",
+                    !isCompleted &&
+                    isNavigable &&
+                    "border-border bg-card hover:border-brand-blue/50 cursor-pointer",
                   !isCurrent &&
-                  !isCompleted &&
-                  !isNavigable &&
-                  "border-border/60 bg-muted/10"
+                    !isCompleted &&
+                    !isNavigable &&
+                    "border-border/80 bg-secondary/60"
                 )}
               >
                 <div
                   className={cn(
-                    "flex size-9 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
-                    isCurrent && "bg-primary text-primary-foreground",
-                    isCompleted && "bg-primary/20 text-primary",
-                    !isCurrent && !isCompleted && "bg-muted text-muted-foreground"
+                    "flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
+                    isCurrent && "bg-brand-gold text-brand-gold-foreground",
+                    isCompleted &&
+                      "bg-brand-blue-subtle text-brand-blue-strong",
+                    !isCurrent &&
+                      !isCompleted &&
+                      "bg-secondary text-muted-foreground"
                   )}
                 >
-                  {isCompleted ? <IconCheck className="size-4" /> : <Icon className="size-4" />}
+                  {isCompleted ? (
+                    <IconCheck aria-hidden="true" className="size-4" />
+                  ) : (
+                    <Icon aria-hidden="true" className="size-4" />
+                  )}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <p className="truncate text-xs font-semibold leading-none">
+                    <p className="text-foreground truncate text-xs font-semibold leading-none">
                       <span className="sr-only">Step {step.number}: </span>
                       {step.title}
                     </p>
                     {step.badge && (
-                      <Badge variant="secondary" className="h-4 px-1 text-[10px] font-normal">
+                      <Badge
+                        variant={
+                          step.badge === "Outdated"
+                            ? "secondary"
+                            : isCompleted
+                              ? "blue"
+                              : "gold"
+                        }
+                        className="hidden h-4 px-1.5 text-[10px] font-medium sm:inline-flex"
+                      >
                         {step.badge}
                       </Badge>
                     )}
                   </div>
-                  <p className="text-muted-foreground mt-1 truncate text-[11px]">
+                  <p className="text-muted-foreground mt-1 hidden truncate text-[11px] sm:block">
                     {step.description}
                   </p>
                 </div>
@@ -766,7 +914,7 @@ export const AdStudio: FC<AdStudioProps> = ({
                     variant="outline"
                     size="sm"
                     onClick={handleRecoverToOwningStep}
-                    className="bg-background text-foreground hover:bg-muted h-7 px-2.5 text-xs"
+                    className="bg-card text-foreground hover:bg-secondary h-7 px-2.5 text-xs"
                   >
                     Go to Step {recoveryTargetStep} to fix
                   </Button>
@@ -788,11 +936,11 @@ export const AdStudio: FC<AdStudioProps> = ({
       )}
 
       {/* Main Studio Two-Column Grid */}
-      <div className="grid grid-cols-1 gap-8 lg:grid-cols-12">
-        {/* Left Column: Active Step Content (7 cols) */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+        {/* Active Step Controls (DOM-first for keyboard flow, ordered second on <lg viewports) */}
         <section
           aria-labelledby={activeStepHeadingId}
-          className="min-w-0 lg:col-span-7"
+          className="order-2 min-w-0 lg:order-1 lg:col-span-7"
         >
           <div className="mb-4">
             <h2
@@ -985,254 +1133,408 @@ export const AdStudio: FC<AdStudioProps> = ({
           )}
         </section>
 
-        {/* Right Column: Live Creative Frame Preview (5 cols) */}
-        <div className="min-w-0 lg:col-span-5">
-          <div className="sticky top-6 space-y-4">
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center justify-between gap-2">
-                  <CardTitle className="text-base font-semibold">
-                    {currentStep === 4
-                      ? "Live Canvas Composition"
-                      : "Creative Preview Frame"}
-                  </CardTitle>
+        {/* Creative Artboard Dock (Ordered first on <lg viewports for immediate visibility) */}
+        <aside
+          aria-label="Creative artboard preview"
+          className="order-1 min-w-0 lg:order-2 lg:col-span-5"
+        >
+          <div className="space-y-4 lg:sticky lg:top-6">
+            <Card className="border-border bg-card shadow-elevated overflow-hidden">
+              <CardHeader className="border-border/70 border-b pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-base font-semibold">
+                        {currentStep === 4
+                          ? "Live Canvas Composition"
+                          : "Creative Preview Frame"}
+                      </CardTitle>
+                      <Badge
+                        variant={currentStep === 4 ? "blue" : "gold"}
+                        className="text-[10px] font-medium"
+                      >
+                        {currentStep === 4 ? "Live Canvas" : "Layout Blueprint"}
+                      </Badge>
+                    </div>
+                    <CardDescription className="mt-1 text-xs">
+                      {currentFormat.label} — {currentFormat.width} ×{" "}
+                      {currentFormat.height} px
+                    </CardDescription>
+                  </div>
+
                   <div className="flex items-center gap-1.5">
                     {currentStep === 4 && (
-                      <Badge variant="secondary" className="max-w-[140px] truncate text-[11px]">
+                      <Badge
+                        variant="secondary"
+                        className="max-w-[140px] truncate text-[11px]"
+                      >
                         {activeVariation.name}
                       </Badge>
                     )}
                     <Badge variant="outline" className="text-xs">
                       {currentFormat.aspectRatio}
                     </Badge>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-expanded={!isMobilePreviewCollapsed}
+                      aria-controls={artboardContentId}
+                      onClick={() =>
+                        setIsMobilePreviewCollapsed(prev => !prev)
+                      }
+                      className="h-7 gap-1 px-2 text-xs lg:hidden"
+                    >
+                      {isMobilePreviewCollapsed ? (
+                        <>
+                          <IconChevronDown
+                            aria-hidden="true"
+                            className="size-3.5"
+                          />
+                          Show preview
+                        </>
+                      ) : (
+                        <>
+                          <IconChevronUp
+                            aria-hidden="true"
+                            className="size-3.5"
+                          />
+                          Hide preview
+                        </>
+                      )}
+                    </Button>
                   </div>
                 </div>
-                <CardDescription className="text-xs">
-                  {currentFormat.label} — {currentFormat.width} × {currentFormat.height} px
-                </CardDescription>
               </CardHeader>
-              <CardContent>
+
+              <CardContent
+                id={artboardContentId}
+                className={cn(
+                  "pt-4",
+                  isMobilePreviewCollapsed && "hidden lg:block"
+                )}
+              >
                 {currentStep === 4 ? (
                   <AdCanvasPreview
                     compositionInput={compositionInput}
                     compositionInputError={compositionInputError}
                   />
                 ) : (
-                  /* Visual Canvas Mockup Frame (Steps 1-3) */
-                  <div className="bg-muted/40 relative flex w-full items-center justify-center overflow-hidden rounded-lg border-2 border-dashed p-4">
+                  /* Steps 1-3 Draft Layout Blueprint (Distinct from Step 4 Live Canvas) */
+                  <div className="space-y-2.5">
                     <div
-                      className={cn(
-                        "bg-background relative flex w-full max-w-[340px] flex-col items-center justify-center overflow-hidden rounded-md border shadow-sm transition-all",
-                        config.format === "square" && "aspect-square",
-                        config.format === "portrait" && "aspect-[4/5]",
-                        config.format === "story" && "aspect-[9/16]",
-                        config.format === "landscape" && "aspect-[1.91/1]"
-                      )}
-                      style={
-                        compositionStyling.useSolidBackground &&
-                          compositionStyling.backgroundColor
-                          ? { backgroundColor: compositionStyling.backgroundColor }
-                          : undefined
-                      }
+                      data-testid="studio-blueprint-matte"
+                      className="border-border bg-secondary/80 relative flex w-full items-center justify-center overflow-hidden rounded-lg border p-3 sm:p-4"
                     >
-                      {/* Background indicator or generated AI visual */}
-                      {compositionStyling.useSolidBackground &&
-                        compositionStyling.backgroundColor ? (
-                        <div
-                          className="absolute inset-0"
-                          style={{
-                            backgroundColor: compositionStyling.backgroundColor
-                          }}
-                        />
-                      ) : activeVariationBackground ? (
-                        <>
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={activeVariationBackground.visual.dataUrl}
-                            alt="Generated ad background preview"
-                            className="absolute inset-0 size-full object-cover"
-                          />
-                          <div className="bg-background/60 absolute inset-0 backdrop-blur-[1px]" />
-                        </>
-                      ) : (
-                        <div className="from-muted/20 via-background to-muted/40 absolute inset-0 bg-gradient-to-b" />
-                      )}
-
-                      {/* Logo thumbnail in corner if present */}
-                      {logoImage.dataUrl && compositionStyling.showLogo !== false && (
-                        <div className="bg-background/80 shadow-xs backdrop-blur-xs absolute left-3 top-3 z-10 flex size-9 items-center justify-center rounded border p-1">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img
-                            src={logoImage.dataUrl}
-                            alt="Logo"
-                            className="size-full object-contain"
-                          />
-                        </div>
-                      )}
-
-                      {/* Offer / Promotional badge if present */}
-                      {editableBadgeText && compositionStyling.showBadge !== false && (
-                        <div className="absolute right-3 top-3 z-10">
-                          <Badge
-                            className="text-[10px] font-bold"
-                            style={{
-                              backgroundColor: compositionStyling.accentColor,
-                              color: compositionStyling.ctaTextColor || "#FFFFFF"
-                            }}
-                          >
-                            {editableBadgeText}
-                          </Badge>
-                        </div>
-                      )}
-
-                      {/* Product Image or Placeholder & Text Container */}
                       <div
+                        data-testid="studio-blueprint-frame"
                         className={cn(
-                          "z-1 relative flex items-center justify-center text-center",
-                          isLandscape
-                            ? isLandscapeRightCopy
-                              ? "w-full flex-row-reverse justify-around gap-3 px-4 py-3"
-                              : "w-full flex-row justify-around gap-3 px-4 py-3"
-                            : "flex-col p-4"
+                          "border-border bg-card shadow-surface relative flex w-full flex-col overflow-hidden rounded-md border transition-all",
+                          config.format === "story"
+                            ? "max-w-[250px] sm:max-w-[260px]"
+                            : config.format === "portrait"
+                              ? "max-w-[320px]"
+                              : config.format === "landscape"
+                                ? "max-w-[420px]"
+                                : "max-w-[360px]",
+                          config.format === "square" && "aspect-square",
+                          config.format === "portrait" && "aspect-[4/5]",
+                          config.format === "story" && "aspect-[9/16]",
+                          config.format === "landscape" && "aspect-[1.91/1]"
                         )}
+                        style={
+                          compositionStyling.useSolidBackground &&
+                          compositionStyling.backgroundColor
+                            ? {
+                                backgroundColor:
+                                  compositionStyling.backgroundColor
+                              }
+                            : undefined
+                        }
                       >
-                        {productImage.dataUrl && compositionStyling.showProduct !== false ? (
+                        {/* Background indicator or generated AI visual */}
+                        {compositionStyling.useSolidBackground &&
+                        compositionStyling.backgroundColor ? (
                           <div
-                            className={cn(
-                              "relative shrink-0 overflow-hidden rounded-md",
-                              isLandscape ? "max-h-20 max-w-28" : "max-h-36 max-w-44"
-                            )}
-                          >
+                            className="absolute inset-0"
+                            style={{
+                              backgroundColor:
+                                compositionStyling.backgroundColor
+                            }}
+                          />
+                        ) : activeVariationBackground ? (
+                          <>
                             {/* eslint-disable-next-line @next/next/no-img-element */}
                             <img
-                              src={productImage.dataUrl}
-                              alt="Product"
-                              className="size-full object-contain drop-shadow-md"
+                              src={activeVariationBackground.visual.dataUrl}
+                              alt="Generated ad background preview"
+                              className="absolute inset-0 size-full object-cover"
                             />
-                          </div>
-                        ) : !productImage.dataUrl ? (
-                          <div className="flex shrink-0 flex-col items-center">
                             <div
                               className={cn(
-                                "bg-muted/60 flex items-center justify-center rounded-full",
-                                isLandscape ? "mb-1 size-8" : "mb-2 size-12"
+                                "absolute inset-0 backdrop-blur-[1px]",
+                                compositionStyling.textColor === "dark"
+                                  ? "bg-card/55"
+                                  : "bg-foreground/35"
                               )}
-                            >
-                              <IconPhoto
-                                className={cn(
-                                  "text-muted-foreground/60",
-                                  isLandscape ? "size-4" : "size-6"
-                                )}
-                              />
-                            </div>
-                            <p
-                              className={cn(
-                                "text-muted-foreground font-medium",
-                                isLandscape ? "text-[10px]" : "text-xs"
-                              )}
-                            >
-                              Product Image Placeholder
-                            </p>
-                            {!isLandscape && (
-                              <p className="text-muted-foreground/75 mt-0.5 text-[10px]">
-                                Upload an asset to preview placement
-                              </p>
+                            />
+                          </>
+                        ) : (
+                          <div className="from-secondary/50 via-card to-secondary/70 absolute inset-0 bg-gradient-to-b" />
+                        )}
+
+                        {/* Top Bar: Logo & Offer Badge */}
+                        {(logoImage.dataUrl &&
+                          compositionStyling.showLogo !== false) ||
+                        (editableBadgeText &&
+                          compositionStyling.showBadge !== false) ? (
+                          <div className="relative z-10 flex shrink-0 items-start justify-between gap-2 px-3 pt-3">
+                            {logoImage.dataUrl &&
+                            compositionStyling.showLogo !== false ? (
+                              <div className="border-border bg-card/90 shadow-surface flex size-8 shrink-0 items-center justify-center rounded border p-1">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={logoImage.dataUrl}
+                                  alt="Logo"
+                                  className="size-full object-contain"
+                                />
+                              </div>
+                            ) : (
+                              <span />
                             )}
+
+                            {editableBadgeText &&
+                              compositionStyling.showBadge !== false && (
+                                <Badge
+                                  className="max-w-[160px] shrink truncate text-[10px] font-bold"
+                                  style={{
+                                    backgroundColor:
+                                      compositionStyling.accentColor,
+                                    color:
+                                      compositionStyling.ctaTextColor ||
+                                      "#FFFFFF"
+                                  }}
+                                >
+                                  {editableBadgeText}
+                                </Badge>
+                              )}
                           </div>
                         ) : null}
 
-                        {/* Text & Badges Stack */}
+                        {/* Product & Copy Blueprint Layout */}
                         <div
+                          data-testid="studio-blueprint-content"
                           className={cn(
-                            "flex flex-col",
+                            "relative z-10 flex min-h-0 flex-1 overflow-hidden",
+                            blueprintFramePadding,
                             isLandscape
-                              ? "min-w-0 flex-1 items-start text-left"
-                              : "items-center"
+                              ? cn(
+                                  "w-full items-center justify-between gap-3",
+                                  blueprintTextPlacement === "left"
+                                    ? "flex-row-reverse"
+                                    : "flex-row"
+                                )
+                              : cn(
+                                  "w-full gap-2",
+                                  blueprintTextPlacement === "top"
+                                    ? "flex-col-reverse justify-between"
+                                    : blueprintTextPlacement === "center"
+                                      ? "flex-col justify-center"
+                                      : "flex-col justify-between"
+                                )
                           )}
                         >
-                          {/* Product Name / Generated Headline Display */}
-                          <p
+                          <div
                             className={cn(
-                              "font-semibold",
-                              isLandscape
-                                ? "line-clamp-1 max-w-[140px] text-xs"
-                                : "mt-3 line-clamp-2 max-w-[220px] text-xs"
+                              "flex min-h-0 shrink-0",
+                              blueprintProductPlacement === "floating"
+                                ? "-mt-1 items-start"
+                                : blueprintProductPlacement === "bottom"
+                                  ? "items-end"
+                                  : "items-center",
+                              !isLandscape &&
+                                (blueprintProductPlacement === "right"
+                                  ? "justify-end"
+                                  : "justify-center")
                             )}
-                            style={previewTextColor ? { color: previewTextColor } : undefined}
                           >
-                            {editableCopy.headline || config.productName || "Product Title"}
-                          </p>
+                            {productImage.dataUrl &&
+                            compositionStyling.showProduct !== false ? (
+                              <div
+                                className={cn(
+                                  "relative overflow-hidden rounded-md",
+                                  isLandscape
+                                    ? "max-h-20 max-w-28"
+                                    : "max-h-32 max-w-44"
+                                )}
+                              >
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={productImage.dataUrl}
+                                  alt="Product"
+                                  className="size-full object-contain drop-shadow-md"
+                                />
+                              </div>
+                            ) : !productImage.dataUrl ? (
+                              <div className="flex flex-col items-center text-center">
+                                <div
+                                  className={cn(
+                                    "border-border bg-secondary flex items-center justify-center rounded-full border",
+                                    isLandscape ? "mb-1 size-8" : "mb-1.5 size-11"
+                                  )}
+                                >
+                                  <IconPhoto
+                                    aria-hidden="true"
+                                    className={cn(
+                                      hasBlueprintBackdrop
+                                        ? "text-white/80"
+                                        : "text-muted-foreground",
+                                      isLandscape ? "size-4" : "size-5"
+                                    )}
+                                  />
+                                </div>
+                                <p
+                                  className={cn(
+                                    "font-medium",
+                                    hasBlueprintBackdrop &&
+                                      compositionStyling.textColor !== "dark"
+                                      ? "text-white/90"
+                                      : "text-muted-foreground",
+                                    isLandscape ? "text-[10px]" : "text-xs"
+                                  )}
+                                >
+                                  Product Image Placeholder
+                                </p>
+                                {!isLandscape && (
+                                  <p
+                                    className={cn(
+                                      "mt-0.5 text-[10px]",
+                                      hasBlueprintBackdrop &&
+                                        compositionStyling.textColor !== "dark"
+                                        ? "text-white/75"
+                                        : "text-muted-foreground"
+                                    )}
+                                  >
+                                    Upload an asset to preview placement
+                                  </p>
+                                )}
+                              </div>
+                            ) : null}
+                          </div>
 
-                          {/* Description / Primary Text Snippet if present */}
-                          {((compositionStyling.showDescription !== false && editableCopy.description) ||
-                            editableCopy.primaryText) && (
+                          {/* Text & CTA Blueprint Stack */}
+                          <div
+                            className={cn(
+                              "flex min-w-0 max-w-full flex-col",
+                              isLandscape
+                                ? "flex-1 items-start text-left"
+                                : "w-full items-center text-center"
+                            )}
+                          >
+                            <p
+                              className={cn(
+                                "w-full max-w-full break-words font-semibold leading-snug",
+                                isLandscape
+                                  ? "line-clamp-2 text-xs"
+                                  : "line-clamp-2 text-xs sm:text-sm"
+                              )}
+                              style={
+                                previewTextColor
+                                  ? { color: previewTextColor }
+                                  : undefined
+                              }
+                            >
+                              {editableCopy.headline ||
+                                config.productName ||
+                                "Product Title"}
+                            </p>
+
+                            {((compositionStyling.showDescription !== false &&
+                              editableCopy.description) ||
+                              editableCopy.primaryText) && (
                               <p
                                 className={cn(
-                                  "text-muted-foreground line-clamp-2",
+                                  "mt-1 w-full max-w-full break-words",
+                                  !previewTextColor && "text-muted-foreground",
                                   isLandscape
-                                    ? "mt-0.5 max-w-[140px] text-[9px]"
-                                    : "mt-1 max-w-[220px] text-[10px]"
+                                    ? "line-clamp-2 text-[10px]"
+                                    : "line-clamp-2 text-[11px]"
                                 )}
-                                style={previewTextColor ? { color: previewTextColor } : undefined}
+                                style={
+                                  previewTextColor
+                                    ? { color: previewTextColor }
+                                    : undefined
+                                }
                               >
-                                {(compositionStyling.showDescription !== false &&
+                                {(compositionStyling.showDescription !==
+                                  false &&
                                   editableCopy.description) ||
                                   editableCopy.primaryText}
                               </p>
                             )}
 
-                          {/* Call to action mockup */}
-                          {(editableCopy.callToAction || config.callToAction) && (
-                            <div
-                              className={cn(
-                                "shadow-xs rounded font-semibold",
-                                isLandscape
-                                  ? "mt-1 px-2 py-0.5 text-[9px]"
-                                  : "mt-2 px-2.5 py-1 text-[10px]"
-                              )}
-                              style={{
-                                backgroundColor: compositionStyling.accentColor,
-                                color: compositionStyling.ctaTextColor || "#FFFFFF"
-                              }}
-                            >
-                              {editableCopy.callToAction || config.callToAction}
-                            </div>
-                          )}
+                            {(editableCopy.callToAction ||
+                              config.callToAction) && (
+                              <div
+                                className={cn(
+                                  "shadow-surface max-w-full truncate rounded font-semibold",
+                                  isLandscape
+                                    ? "mt-1.5 px-2.5 py-0.5 text-[10px]"
+                                    : "mt-2 px-3 py-1 text-[11px]"
+                                )}
+                                style={{
+                                  backgroundColor:
+                                    compositionStyling.accentColor,
+                                  color:
+                                    compositionStyling.ctaTextColor || "#FFFFFF"
+                                }}
+                              >
+                                {editableCopy.callToAction ||
+                                  config.callToAction}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Blueprint Footer Tag */}
+                        <div className="relative z-10 flex justify-center pb-2">
+                          <div className="border-border bg-card/90 text-muted-foreground shadow-surface flex max-w-[90%] items-center gap-1.5 truncate rounded-full border px-2 py-0.5 text-[10px]">
+                            <span className="capitalize">{config.platform}</span>
+                            <span aria-hidden="true">•</span>
+                            <span className="capitalize">{config.tone}</span>
+                          </div>
                         </div>
                       </div>
-
-                      {/* Platform & Tone Watermark */}
-                      <div className="bg-background/80 text-muted-foreground backdrop-blur-xs absolute bottom-2 flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[9px]">
-                        <span className="capitalize">{config.platform}</span>
-                        <span>•</span>
-                        <span className="capitalize">{config.tone}</span>
-                      </div>
                     </div>
+
+                    <p className="text-muted-foreground text-center text-[11px]">
+                      Draft layout blueprint — final pixel composition renders in Step 4 Live Canvas.
+                    </p>
                   </div>
                 )}
 
                 {/* Preview Metadata */}
-                <div className="bg-muted/20 mt-4 rounded-md border p-3 text-xs">
-                  <div className="text-muted-foreground flex items-center justify-between">
+                <div className="border-border bg-secondary/60 mt-4 rounded-lg border p-3 text-xs">
+                  <div className="text-muted-foreground flex items-center justify-between gap-2">
                     <span>Target Resolution</span>
                     <span className="text-foreground font-mono font-medium">
                       {currentFormat.width} × {currentFormat.height} px
                     </span>
                   </div>
-                  <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                  <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                     <span>Aspect Ratio</span>
                     <span className="text-foreground font-medium">
                       {currentFormat.aspectRatio}
                     </span>
                   </div>
-                  <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                  <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                     <span>Recommended Channels</span>
-                    <span className="text-foreground font-medium">
+                    <span className="text-foreground truncate text-right font-medium">
                       {currentFormat.recommendedFor.join(", ")}
                     </span>
                   </div>
                   {generatedCopy && (
-                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                       <span>
                         {generatedCopyMeta?.source === "template"
                           ? "Template Copy Status"
@@ -1241,7 +1543,9 @@ export const AdStudio: FC<AdStudioProps> = ({
                       <span
                         className={cn(
                           "font-medium",
-                          isCopyStale ? "text-amber-500" : "text-green-500"
+                          isCopyStale
+                            ? "text-amber-700"
+                            : "text-emerald-700"
                         )}
                       >
                         {isCopyStale
@@ -1253,12 +1557,14 @@ export const AdStudio: FC<AdStudioProps> = ({
                     </div>
                   )}
                   {selectedBackground && (
-                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                       <span>AI Background Status</span>
                       <span
                         className={cn(
                           "font-medium",
-                          isVisualStale ? "text-amber-500" : "text-green-500"
+                          isVisualStale
+                            ? "text-amber-700"
+                            : "text-emerald-700"
                         )}
                       >
                         {isVisualStale
@@ -1268,7 +1574,7 @@ export const AdStudio: FC<AdStudioProps> = ({
                     </div>
                   )}
                   {variations.length > 1 && (
-                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                       <span>Variations ({variations.length})</span>
                       <span className="text-foreground max-w-[180px] truncate font-medium">
                         {activeVariation.name}
@@ -1276,10 +1582,12 @@ export const AdStudio: FC<AdStudioProps> = ({
                     </div>
                   )}
                   {lastExportResult && (
-                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between">
+                    <div className="text-muted-foreground mt-1.5 flex items-center justify-between gap-2">
                       <span>Last Export</span>
                       <span className="text-foreground font-mono font-medium uppercase">
-                        {lastExportResult.format} ({lastExportResult.dimensions.width}×{lastExportResult.dimensions.height})
+                        {lastExportResult.format} (
+                        {lastExportResult.dimensions.width}×
+                        {lastExportResult.dimensions.height})
                       </span>
                     </div>
                   )}
@@ -1287,7 +1595,8 @@ export const AdStudio: FC<AdStudioProps> = ({
               </CardContent>
             </Card>
           </div>
-        </div>
+        </aside>
+      </div>
       </div>
     </div>
   )

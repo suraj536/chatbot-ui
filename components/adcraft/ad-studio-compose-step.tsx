@@ -396,18 +396,18 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   return (
     <div className="space-y-5">
       {/* Header Card */}
-      <Card>
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
         <CardHeader className="pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="outline" className="text-xs">
+              <Badge variant="gold" className="text-xs font-medium">
                 Step 4 of 4
               </Badge>
               {activeVariationName && (
                 <Badge
-                  variant="secondary"
+                  variant="blue"
                   data-testid="active-variation-badge"
-                  className="text-xs"
+                  className="text-xs font-medium"
                 >
                   Editing: {activeVariationName}
                 </Badge>
@@ -437,10 +437,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </Button>
             </div>
           </div>
-          <CardTitle className="mt-2 text-xl">
+          <CardTitle className="mt-2 text-lg font-semibold tracking-tight">
             Edit, Refine & Export Advertisement
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-xs">
             Compare variations, fine-tune copy, placement, layout spacing, and colors directly on your composed creative without regenerating AI assets.
           </CardDescription>
         </CardHeader>
@@ -486,10 +486,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
 
       {/* Optional Embedded Preview (for standalone renders or narrow viewports) */}
       {showInlinePreview && (
-        <Card>
-          <CardHeader className="pb-3">
+        <Card className="border-border bg-card shadow-surface overflow-hidden">
+          <CardHeader className="border-border/70 border-b pb-3">
             <div className="flex items-center justify-between gap-2">
-              <CardTitle className="text-base font-semibold">
+              <CardTitle className="text-base font-semibold tracking-tight">
                 Live Canvas Preview
               </CardTitle>
               <Badge variant="outline" className="font-mono text-xs">
@@ -497,7 +497,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </Badge>
             </div>
           </CardHeader>
-          <CardContent>
+          <CardContent className="pt-4">
             <AdCanvasPreview
               compositionInput={compositionInput}
               compositionInputError={compositionInputError}
@@ -507,12 +507,15 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       )}
 
       {/* 1. Edit Advertisement Text */}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconTypography aria-hidden="true" className="text-primary size-4" />
-              <CardTitle className="text-base font-semibold">
+              <IconTypography
+                aria-hidden="true"
+                className="text-brand-blue-strong size-4"
+              />
+              <CardTitle className="text-base font-semibold tracking-tight">
                 Advertisement Copy & Messaging
               </CardTitle>
             </div>
@@ -531,7 +534,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Edits update the Canvas creative immediately while keeping your generated copy and background intact.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-4">
           {/* Headline */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -579,8 +582,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                           className={cn(
                             "ring-offset-background focus-visible:ring-ring rounded border px-2 py-0.5 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                             isSelected
-                              ? "border-primary bg-primary/10 text-primary font-medium"
-                              : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                              ? "border-brand-gold bg-brand-gold-subtle/70 text-foreground shadow-surface font-medium"
+                              : "border-border bg-secondary/40 text-muted-foreground hover:border-brand-blue/50 hover:text-foreground"
                           )}
                         >
                           {alt}
@@ -614,7 +617,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               rows={3}
               onChange={e => onCopyFieldChange("primaryText", e.target.value)}
               placeholder="Supporting ad body text..."
-              className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[72px] w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="border-input bg-card shadow-surface ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[72px] w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             />
             {generatedCopy?.copyAlternatives &&
               generatedCopy.copyAlternatives.length > 0 &&
@@ -635,8 +638,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                           className={cn(
                             "ring-offset-background focus-visible:ring-ring rounded border px-2 py-0.5 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                             isSelected
-                              ? "border-primary bg-primary/10 text-primary font-medium"
-                              : "border-border bg-muted/30 text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                              ? "border-brand-gold bg-brand-gold-subtle/70 text-foreground shadow-surface font-medium"
+                              : "border-border bg-secondary/40 text-muted-foreground hover:border-brand-blue/50 hover:text-foreground"
                           )}
                         >
                           {alt}
@@ -685,7 +688,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               disabled={!showDescription}
               onChange={e => onCopyFieldChange("description", e.target.value)}
               placeholder="Optional subtext or key feature highlight..."
-              className="border-input bg-background ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[56px] w-full rounded-md border px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+              className="border-input bg-card shadow-surface ring-offset-background placeholder:text-muted-foreground focus-visible:ring-ring flex min-h-[56px] w-full rounded-md border px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
 
@@ -747,12 +750,15 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       </Card>
 
       {/* 2. Layout & Placement Controls */}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconLayout aria-hidden="true" className="text-primary size-4" />
-              <CardTitle className="text-base font-semibold">
+              <IconLayout
+                aria-hidden="true"
+                className="text-brand-blue-strong size-4"
+              />
+              <CardTitle className="text-base font-semibold tracking-tight">
                 Layout, Placement & Spacing
               </CardTitle>
             </div>
@@ -771,7 +777,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Adjust text block position, alignment, product framing, and spacing safely inside {formatMeta.label} margins.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-4">
           {/* Text Placement */}
           <fieldset className="space-y-1.5">
             <legend className="text-foreground text-xs font-semibold">
@@ -786,8 +792,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                     className={cn(
                       "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                       selected
-                        ? "border-primary bg-primary/10 text-primary"
-                        : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                        ? "border-brand-gold bg-brand-gold-subtle/70 text-foreground shadow-surface"
+                        : "border-border bg-card text-muted-foreground hover:border-brand-blue/50 hover:text-foreground"
                     )}
                   >
                     <input
@@ -822,7 +828,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       : (e.target.value as "left" | "center" | "right")
                   )
                 }
-                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs shadow-xs focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 <option value="auto">Auto (Format Default)</option>
                 <option value="left">Left</option>
@@ -845,8 +851,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       className={cn(
                         "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                         selected
-                          ? "border-primary bg-primary/10 text-primary"
-                          : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                          ? "border-brand-gold bg-brand-gold-subtle/70 text-foreground shadow-surface"
+                          : "border-border bg-card text-muted-foreground hover:border-brand-blue/50 hover:text-foreground"
                       )}
                     >
                       <input
@@ -867,8 +873,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
 
           {/* Optional Brand Logo Visibility */}
           {logoImage.dataUrl && (
-            <div className="bg-muted/20 flex items-center justify-between rounded-lg border px-3.5 py-2.5">
-              <span className="text-xs font-semibold">Brand Logo Visibility</span>
+            <div className="border-border bg-secondary/50 flex items-center justify-between rounded-lg border px-3.5 py-2.5">
+              <span className="text-foreground text-xs font-semibold">
+                Brand Logo Visibility
+              </span>
               <label
                 htmlFor="compose-showLogo"
                 className="text-muted-foreground flex cursor-pointer items-center gap-1.5 text-xs"
@@ -888,12 +896,18 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       </Card>
 
       {/* 2b. Product Image Integration & Styling */}
-      <Card data-testid="product-integration-card">
-        <CardHeader className="pb-3">
+      <Card
+        data-testid="product-integration-card"
+        className="border-border bg-card shadow-surface overflow-hidden"
+      >
+        <CardHeader className="border-border/70 border-b pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <IconPhoto aria-hidden="true" className="text-primary size-4" />
-              <CardTitle className="text-base font-semibold">
+              <IconPhoto
+                aria-hidden="true"
+                className="text-brand-blue-strong size-4"
+              />
+              <CardTitle className="text-base font-semibold tracking-tight">
                 Product Image Integration & Styling
               </CardTitle>
             </div>
@@ -931,7 +945,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Position, scale, layer, and integrate your product cutout cleanly inside {formatMeta.label} safe margins without touching copy or regenerating backgrounds.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-4">
           {onProductImageSelect && (
             <input
               ref={productUploadRef}
@@ -966,12 +980,12 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           {productImage.dataUrl ? (
             <>
               {/* Current Product Asset Bar (Preview, Dimensions, Replace, Remove) */}
-              <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+              <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
                 <div className="flex min-w-0 items-center gap-3">
                   <div
                     data-testid="compose-product-preview-thumb"
                     style={CHECKERBOARD_THUMB_STYLE}
-                    className="bg-background relative size-12 shrink-0 overflow-hidden rounded-md border"
+                    className="border-border bg-card shadow-surface relative size-12 shrink-0 overflow-hidden rounded-md border"
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
@@ -1035,7 +1049,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 <legend className="flex items-center gap-1.5 text-xs font-semibold">
                   <IconSparkles
                     aria-hidden="true"
-                    className="text-primary size-3.5"
+                    className="text-brand-gold-text size-3.5"
                   />
                   <span>Product Integration Presets</span>
                 </legend>
@@ -1064,7 +1078,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </fieldset>
 
               {/* Positioning, Alignment & Scale */}
-              <div className="grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-2">
+              <div className="border-border bg-secondary/35 grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-2">
                 <fieldset className="space-y-1.5">
                   <legend className="text-muted-foreground text-[11px] font-medium">
                     Product Position
@@ -1079,8 +1093,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                           className={cn(
                             "focus-within:ring-ring focus-within:ring-offset-background relative inline-flex cursor-pointer items-center rounded border px-2 py-1 text-[11px] font-medium transition-colors focus-within:ring-2 focus-within:ring-offset-1",
                             selected
-                              ? "border-primary bg-primary/10 text-primary"
-                              : "border-border bg-background text-muted-foreground hover:border-primary/40 hover:text-foreground",
+                              ? "border-brand-gold bg-brand-gold-subtle/70 text-foreground shadow-surface"
+                              : "border-border bg-card text-muted-foreground hover:border-brand-blue/50 hover:text-foreground",
                             !showProduct && "pointer-events-none opacity-50"
                           )}
                         >
@@ -1478,7 +1492,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               {productIntegrationHint && (
                 <div
                   role="status"
-                  className="flex items-start gap-2 rounded-md border border-blue-500/30 bg-blue-500/10 p-2.5 text-xs text-blue-700 dark:text-blue-300"
+                  className="border-brand-blue/30 bg-brand-blue-subtle text-brand-blue-strong flex items-start gap-2 rounded-md border p-2.5 text-xs"
                 >
                   <IconInfoCircle
                     aria-hidden="true"
@@ -1489,7 +1503,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               )}
             </>
           ) : (
-            <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3.5 text-xs">
+            <div className="border-border bg-secondary/35 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-dashed p-3.5 text-xs">
               <p className="text-muted-foreground text-[11px]">
                 No product cutout uploaded yet. Upload a transparent PNG, WebP, or isolated product photo (min 32×32 px, max 10MB) to configure positioning and studio shadows.
               </p>
@@ -1511,11 +1525,14 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       </Card>
 
       {/* 3. Appearance & Readability Customization */}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-3.5">
           <div className="flex items-center gap-2">
-            <IconPalette aria-hidden="true" className="text-primary size-4" />
-            <CardTitle className="text-base font-semibold">
+            <IconPalette
+              aria-hidden="true"
+              className="text-brand-blue-strong size-4"
+            />
+            <CardTitle className="text-base font-semibold tracking-tight">
               Appearance, Colors & Readability
             </CardTitle>
           </div>
@@ -1523,7 +1540,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Customize text contrast, CTA accent color, scrim overlay, solid background fill, and font scale.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-4">
           {/* Text Theme & Custom Text Color */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <fieldset className="space-y-1.5">
@@ -1569,7 +1586,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   <button
                     type="button"
                     onClick={() => onStyleChange("customTextColor", undefined)}
-                    className="text-primary ring-offset-background focus-visible:ring-ring rounded text-[11px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                    className="text-brand-blue-strong ring-offset-background focus-visible:ring-ring rounded text-[11px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
                   >
                     Use Theme Default
                   </button>
@@ -1652,7 +1669,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                         className={cn(
                           "ring-offset-background focus-visible:ring-ring size-5 rounded-full border transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                           isSelected
-                            ? "ring-primary ring-2 ring-offset-1"
+                            ? "ring-brand-gold ring-2 ring-offset-1"
                             : "border-black/20"
                         )}
                         style={{ backgroundColor: swatch }}
@@ -1802,7 +1819,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           </div>
 
           {/* Solid Background Color Override */}
-          <div className="bg-muted/20 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+          <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
             <label
               htmlFor="compose-useSolidBackground"
               className="flex cursor-pointer items-center gap-2 text-xs font-medium"
@@ -1845,11 +1862,11 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           {contrastWarning && (
             <div
               role="status"
-              className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-700 dark:text-amber-300"
+              className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900"
             >
               <IconAlertCircle
                 aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0"
+                className="mt-0.5 size-4 shrink-0 text-amber-700"
               />
               <span>{contrastWarning}</span>
             </div>
@@ -1858,13 +1875,13 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
       </Card>
 
       {/* 4. Export & Download */}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base font-semibold">
+            <CardTitle className="text-base font-semibold tracking-tight">
               Export Edited Advertisement
             </CardTitle>
-            <Badge variant="secondary" className="font-mono text-xs">
+            <Badge variant="blue" className="font-mono text-xs font-medium">
               {formatMeta.width} × {formatMeta.height} px
             </Badge>
           </div>
@@ -1872,7 +1889,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Renders all your text, layout, placement, and appearance edits through the AdCraft Canvas engine and downloads immediately.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4">
+        <CardContent className="space-y-4 pt-4">
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="compose-exportFormat" className="text-xs font-semibold">
@@ -1884,7 +1901,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 onChange={e =>
                   onExportFormatChange(e.target.value as AdExportFormat)
                 }
-                className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs shadow-xs focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 <option value="png">PNG (Lossless Best Quality)</option>
                 <option value="jpeg">JPEG (Smaller File Size)</option>
@@ -1946,10 +1963,10 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           {lastExportResult && !exportError && (
             <div
               role="status"
-              className="flex items-center justify-between gap-2 rounded-lg border border-green-500/30 bg-green-500/10 p-3 text-xs text-green-700 dark:text-green-300"
+              className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900"
             >
               <div className="flex items-center gap-2">
-                <IconCheck aria-hidden="true" className="size-4 shrink-0" />
+                <IconCheck aria-hidden="true" className="size-4 shrink-0 text-emerald-700" />
                 <span>
                   Downloaded{" "}
                   <strong className="font-mono">
@@ -1963,7 +1980,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <div className="border-border/70 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
             <Button
               type="button"
               variant="ghost"
@@ -2000,7 +2017,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   Boolean(compositionInputError)
                 }
                 onClick={() => onExportAd()}
-                className="bg-primary text-primary-foreground hover:bg-primary/90 gap-2 shadow-sm"
+                className="gap-2"
               >
                 {isExporting ? (
                   <>

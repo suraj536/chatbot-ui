@@ -206,14 +206,14 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
     <div className={cn(compact ? "space-y-1.5" : "space-y-3", className)}>
       <div
         className={cn(
-          "bg-muted/40 relative flex w-full items-center justify-center overflow-hidden rounded-lg border-2 border-dashed",
+          "border-border bg-secondary/80 relative flex w-full items-center justify-center overflow-hidden rounded-lg border",
           compact ? "p-1.5" : "p-3"
         )}
       >
         <div
           data-testid="ad-canvas-aspect-frame"
           className={cn(
-            "bg-background relative w-full overflow-hidden rounded-md border shadow-sm",
+            "border-border bg-card shadow-surface relative w-full overflow-hidden rounded-md border",
             compact
               ? "max-w-[260px]"
               : activeFormat.name === "story"
@@ -251,7 +251,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
             <div
               data-testid="ad-canvas-fallback-summary"
               className={cn(
-                "bg-background/95 absolute inset-0 flex min-h-0 flex-col justify-between gap-2 overflow-y-auto break-words",
+                "bg-card/95 text-foreground absolute inset-0 flex min-h-0 flex-col justify-between gap-2 overflow-y-auto break-words",
                 compact || activeFormat.name === "landscape"
                   ? "p-2.5 text-[11px]"
                   : "p-4 text-xs"
@@ -285,7 +285,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
             <div
               aria-hidden={compact ? "true" : undefined}
               aria-live={compact ? undefined : "polite"}
-              className="bg-background/70 shadow-xs backdrop-blur-xs absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
+              className="border-border bg-card/90 text-foreground shadow-surface absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm"
             >
               <IconLoader2 aria-hidden="true" className="size-3 animate-spin" />
               Rendering
@@ -306,7 +306,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
           role={compact ? undefined : "status"}
           aria-live={compact ? undefined : "polite"}
           aria-atomic={compact ? undefined : "true"}
-          className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
+          className="border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
         >
           <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
           <div>

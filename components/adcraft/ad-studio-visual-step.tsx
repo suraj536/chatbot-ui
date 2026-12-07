@@ -349,18 +349,21 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   ])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Main Visual Generation Configuration & Preview Card */}
-      <Card className="border-border shadow-xs">
-        <CardHeader className="pb-4">
+      <Card className="border-border bg-card shadow-surface overflow-hidden">
+        <CardHeader className="border-border/70 border-b pb-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <Badge variant="outline" className="text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge variant="gold" className="text-xs font-medium">
                 Step 3 of 4
               </Badge>
               {selectedBackground && (
-                <Badge variant="secondary" className="gap-1 text-xs font-normal">
-                  <IconCheck className="size-3 text-green-500" />
+                <Badge variant="blue" className="gap-1 text-xs font-medium">
+                  <IconCheck
+                    aria-hidden="true"
+                    className="text-brand-blue-strong size-3"
+                  />
                   Generated with{" "}
                   {getProviderDisplayName(
                     selectedBackground.providerUsed ??
@@ -376,21 +379,21 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               onClick={onPrevStep}
               disabled={isGeneratingVisual}
             >
-              <IconArrowLeft className="mr-1.5 size-3.5" />
+              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
               Back to Ad Copy
             </Button>
           </div>
-          <CardTitle className="mt-2 text-xl">
+          <CardTitle className="mt-2 text-lg font-semibold tracking-tight">
             Background Visual Generation
           </CardTitle>
-          <CardDescription>
+          <CardDescription className="text-xs">
             Refine your visual diffusion prompt and generate a commercial background tailored to your selected format using {providerDisplayName}.
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="space-y-6">
+        <CardContent className="space-y-6 pt-5">
           {/* Format Summary Bar */}
-          <div className="bg-muted/30 grid grid-cols-1 gap-3 rounded-lg border p-3.5 text-xs sm:grid-cols-3">
+          <div className="border-border bg-secondary/50 grid grid-cols-1 gap-3 rounded-lg border p-3.5 text-xs sm:grid-cols-3">
             <div>
               <span className="text-muted-foreground block text-[11px]">
                 Advertisement Format
@@ -439,15 +442,18 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
 
           {/* Stale Background Warning (Prompt or Format Changed After Generation) */}
           {selectedBackground && isVisualStale && (
-            <div className="space-y-3 rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 text-xs text-amber-700 dark:text-amber-300">
+            <div className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-xs text-amber-900">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <IconAlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <IconAlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 size-4 shrink-0 text-amber-700"
+                  />
                   <div role="status">
                     <p className="font-semibold">
                       Selected Background Out of Sync
                     </p>
-                    <p className="mt-0.5 leading-relaxed">
+                    <p className="mt-0.5 leading-relaxed text-amber-800">
                       {isVisualPromptStale && isVisualFormatStale
                         ? `Both the background prompt and creative format (${AD_FORMATS[selectedBackground.formatUsed].label} → ${currentFormat.label}) have changed since this image was generated.`
                         : isVisualFormatStale
@@ -465,7 +471,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                       variant="outline"
                       disabled={isGeneratingVisual}
                       onClick={onRevertPromptToSelected}
-                      className="bg-background/70 hover:bg-background h-7 border-amber-500/30 text-xs"
+                      className="bg-card h-7 border-amber-300 text-xs text-amber-900 hover:bg-amber-100"
                     >
                       Revert Prompt
                     </Button>
@@ -476,15 +482,15 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                     variant="outline"
                     disabled={isGeneratingVisual}
                     onClick={onGenerateVisual}
-                    className="bg-background/70 hover:bg-background h-7 border-amber-500/40 text-xs font-medium"
+                    className="bg-card h-7 border-amber-300 text-xs font-medium text-amber-900 hover:bg-amber-100"
                   >
-                    <IconRefresh className="mr-1.5 size-3" />
+                    <IconRefresh aria-hidden="true" className="mr-1.5 size-3" />
                     Regenerate Background
                   </Button>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 border-t border-amber-500/20 pt-2.5">
+              <div className="flex items-center gap-2 border-t border-amber-200 pt-2.5">
                 <Checkbox
                   id="acknowledge-stale-visual"
                   checked={staleVisualAcknowledged}
@@ -495,7 +501,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 />
                 <Label
                   htmlFor="acknowledge-stale-visual"
-                  className="cursor-pointer text-xs font-normal text-amber-800 dark:text-amber-200"
+                  className="cursor-pointer text-xs font-normal text-amber-900"
                 >
                   Keep selected background anyway for the composition stage
                 </Label>
@@ -510,7 +516,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 htmlFor="visual-bg-prompt"
                 className="flex items-center gap-1.5 text-xs font-semibold"
               >
-                <IconWand className="text-primary size-3.5" />
+                <IconWand aria-hidden="true" className="text-brand-blue-strong size-3.5" />
                 Background Generation Prompt{" "}
                 <span className="text-destructive">*</span>
               </Label>
@@ -535,9 +541,9 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   aria-label="Copy background prompt"
                 >
                   {copiedPrompt ? (
-                    <IconCheck className="size-3 text-green-500" />
+                    <IconCheck aria-hidden="true" className="size-3 text-emerald-700" />
                   ) : (
-                    <IconCopy className="text-muted-foreground size-3" />
+                    <IconCopy aria-hidden="true" className="text-muted-foreground size-3" />
                   )}
                 </Button>
               </div>
@@ -575,12 +581,12 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 role="alert"
                 className="text-destructive flex items-center gap-1 text-xs"
               >
-                <IconAlertCircle className="size-3.5 shrink-0" />
+                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
                 {promptError}
               </p>
             )}
             {selectedBackground && isVisualPromptStale && (
-              <p className="bg-muted/40 text-muted-foreground rounded px-2.5 py-1.5 text-[11px]">
+              <p className="border-border bg-secondary/60 text-muted-foreground rounded border px-2.5 py-1.5 text-[11px]">
                 <span className="text-foreground font-medium">
                   Prompt used for selected image:{" "}
                 </span>
@@ -601,11 +607,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   <label
                     key={providerOpt.id}
                     className={cn(
-                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border-2 p-3 text-left transition-all focus-within:ring-2 focus-within:ring-offset-2",
+                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border p-3 text-left transition-colors focus-within:ring-2 focus-within:ring-offset-2",
                       isGeneratingVisual && "cursor-not-allowed opacity-50",
                       isSelected
-                        ? "border-primary bg-primary/5 shadow-xs"
-                        : "border-border bg-card hover:border-primary/40"
+                        ? "border-brand-gold bg-brand-gold-subtle/60 shadow-surface ring-brand-gold/25 ring-1"
+                        : "border-border bg-card hover:border-brand-blue/50 hover:bg-secondary/40"
                     )}
                   >
                     <input
@@ -622,7 +628,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                         {providerOpt.name}
                       </span>
                       {isSelected && (
-                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                        <Badge variant="gold" className="h-4 px-1.5 text-[10px]">
                           Selected
                         </Badge>
                       )}
@@ -650,11 +656,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   <label
                     key={option.modelId}
                     className={cn(
-                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border-2 p-3 text-left transition-all focus-within:ring-2 focus-within:ring-offset-2",
+                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border p-3 text-left transition-colors focus-within:ring-2 focus-within:ring-offset-2",
                       isGeneratingVisual && "cursor-not-allowed opacity-50",
                       isSelected
-                        ? "border-primary bg-primary/5 shadow-xs"
-                        : "border-border bg-card hover:border-primary/40"
+                        ? "border-brand-gold bg-brand-gold-subtle/60 shadow-surface ring-brand-gold/25 ring-1"
+                        : "border-border bg-card hover:border-brand-blue/50 hover:bg-secondary/40"
                     )}
                   >
                     <input
@@ -675,7 +681,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                         {option.displayName}
                       </span>
                       {isSelected && (
-                        <Badge variant="secondary" className="h-4 px-1.5 text-[10px]">
+                        <Badge variant="gold" className="h-4 px-1.5 text-[10px]">
                           Selected
                         </Badge>
                       )}
@@ -696,7 +702,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
 
           {/* Capability-Aware Advanced Controls or Limitations Notice */}
           {supportsAdvancedControls ? (
-            <div className="bg-muted/20 rounded-lg border">
+            <div className="border-border bg-secondary/35 rounded-lg border">
               <button
                 type="button"
                 aria-expanded={isAdvancedExpanded}
@@ -706,7 +712,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                     setShowAdvanced(prev => !prev)
                   }
                 }}
-                className="text-foreground hover:bg-muted/30 flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-medium"
+                className="text-foreground hover:bg-secondary/60 ring-offset-background focus-visible:ring-ring flex w-full items-center justify-between rounded-lg px-4 py-2.5 text-left text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 <span>Advanced Generation Options (Negative Prompt & Seed)</span>
                 {isAdvancedExpanded ? (
@@ -806,8 +812,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               )}
             </div>
           ) : (
-            <div className="bg-muted/20 flex items-start gap-2.5 rounded-lg border p-3.5 text-xs">
-              <IconInfoCircle className="text-muted-foreground mt-0.5 size-4 shrink-0" />
+            <div className="border-border bg-secondary/50 flex items-start gap-2.5 rounded-lg border p-3.5 text-xs">
+              <IconInfoCircle
+                aria-hidden="true"
+                className="text-muted-foreground mt-0.5 size-4 shrink-0"
+              />
               <div className="space-y-1">
                 <p className="text-foreground font-medium">
                   {activeCapability.displayName} Capabilities & Limitations
@@ -825,16 +834,16 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
             <div
               role="progressbar"
               aria-label={`Generating background image with ${providerDisplayName}`}
-              className="border-primary/20 bg-muted/20 flex flex-col items-center justify-center rounded-lg border p-6 text-center"
+              className="border-brand-gold/40 bg-secondary/35 flex flex-col items-center justify-center rounded-lg border p-6 text-center"
             >
               <div
                 className={cn(
-                  "border-primary/30 bg-background/80 flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed p-6",
+                  "border-brand-gold/50 bg-card shadow-surface flex w-full flex-col items-center justify-center rounded-lg border-2 border-dashed p-6",
                   getAspectClass(config.format)
                 )}
               >
-                <div className="bg-primary/10 text-primary mb-3 flex size-12 items-center justify-center rounded-full">
-                  <IconLoader2 className="size-6 animate-spin" />
+                <div className="border-brand-gold/30 bg-brand-gold-subtle text-brand-gold-text shadow-surface mb-3 flex size-12 items-center justify-center rounded-full border">
+                  <IconLoader2 aria-hidden="true" className="size-6 animate-spin" />
                 </div>
                 <p className="text-foreground text-sm font-semibold">
                   Rendering Background with {getModelDisplayName(visualModel)}
@@ -850,12 +859,12 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 disabled
                 className="mt-4 gap-2"
               >
-                <IconLoader2 className="size-4 animate-spin" />
+                <IconLoader2 aria-hidden="true" className="size-4 animate-spin" />
                 Generating Background...
               </Button>
             </div>
           ) : selectedBackground ? (
-            <div className="bg-muted/20 space-y-4 rounded-lg border p-4">
+            <div className="border-border bg-secondary/40 space-y-4 rounded-lg border p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="text-foreground text-sm font-semibold">
@@ -873,16 +882,16 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   disabled={isGeneratingVisual}
                   className="gap-1.5 text-xs"
                 >
-                  <IconRefresh className="size-3.5" />
+                  <IconRefresh aria-hidden="true" className="size-3.5" />
                   Regenerate Background
                 </Button>
               </div>
 
               {/* Aspect-Ratio Respecting Preview Frame (no crop/distortion) */}
-              <div className="bg-muted/40 flex w-full items-center justify-center rounded-lg border p-4">
+              <div className="border-border bg-secondary/80 flex w-full items-center justify-center rounded-lg border p-4">
                 <div
                   className={cn(
-                    "bg-background relative w-full overflow-hidden rounded-md border shadow-sm",
+                    "border-border bg-card shadow-surface relative w-full overflow-hidden rounded-md border",
                     getAspectClass(selectedBackground.formatUsed)
                   )}
                 >
@@ -928,7 +937,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                       onClick={() =>
                         onVisualSeedChange(String(selectedBackground.visual.seed))
                       }
-                      className="text-primary hover:underline"
+                      className="text-brand-blue-strong ring-offset-background focus-visible:ring-ring rounded-sm font-medium hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
                     >
                       Reuse seed for variations
                     </button>
@@ -937,7 +946,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
 
               {/* Session Generated Variations Selector */}
               {generatedBackgrounds.length > 1 && (
-                <div className="border-t pt-3">
+                <div className="border-border/70 border-t pt-3">
                   <p className="text-muted-foreground mb-2 text-[11px] font-medium">
                     Session Variations ({generatedBackgrounds.length}) — click to select background:
                   </p>
@@ -952,10 +961,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                           aria-label={`Select generated background variation ${idx + 1}`}
                           onClick={() => onSelectBackground(item.id)}
                           className={cn(
-                            "bg-background group relative size-16 overflow-hidden rounded-md border-2 transition-all",
+                            "bg-card ring-offset-background focus-visible:ring-ring group relative size-16 overflow-hidden rounded-md border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
                             isCurrent
-                              ? "border-primary ring-primary/20 ring-2"
-                              : "border-border hover:border-primary/50"
+                              ? "border-brand-gold ring-brand-gold/30 shadow-surface ring-2"
+                              : "border-border hover:border-brand-blue/60"
                           )}
                         >
                           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -964,9 +973,12 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                             alt={`Background variation ${idx + 1}`}
                             className="size-full object-cover"
                           />
+                          <span className="border-border/80 bg-card/90 text-foreground absolute bottom-1 left-1 rounded border px-1 font-mono text-[9px] font-medium">
+                            #{idx + 1}
+                          </span>
                           {isCurrent && (
-                            <span className="bg-primary text-primary-foreground shadow-xs absolute right-1 top-1 flex size-4 items-center justify-center rounded-full">
-                              <IconCheck className="size-2.5" />
+                            <span className="bg-brand-gold text-brand-gold-foreground shadow-surface absolute right-1 top-1 flex size-4 items-center justify-center rounded-full">
+                              <IconCheck aria-hidden="true" className="size-2.5" />
                             </span>
                           )}
                         </button>
@@ -977,11 +989,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               )}
             </div>
           ) : (
-            <div className="flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 text-center">
-              <div className="bg-primary/10 text-primary mb-3 flex size-12 items-center justify-center rounded-full">
-                <IconPhoto className="size-6" />
+            <div className="border-border bg-secondary/35 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 text-center">
+              <div className="border-brand-gold/30 bg-brand-gold-subtle text-brand-gold-text shadow-surface mb-3 flex size-12 items-center justify-center rounded-full border">
+                <IconPhoto aria-hidden="true" className="size-6" />
               </div>
-              <h3 className="text-base font-semibold">
+              <h3 className="text-foreground text-base font-semibold">
                 Ready to Generate Background Visual
               </h3>
               <p className="text-muted-foreground mt-1 max-w-md text-xs">
@@ -1008,16 +1020,16 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 size="sm"
                 onClick={onGenerateVisual}
                 disabled={isGeneratingVisual}
-                className="bg-primary text-primary-foreground hover:bg-primary/90 mt-5 gap-2 shadow-sm"
+                className="mt-5 gap-2"
               >
-                <IconSparkles className="size-4 text-amber-400" />
+                <IconSparkles aria-hidden="true" className="text-brand-gold size-4" />
                 Generate Background with {providerDisplayName}
               </Button>
             </div>
           )}
 
           {/* Footer Navigation */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
+          <div className="border-border/70 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
             <Button
               type="button"
               variant="ghost"
@@ -1025,7 +1037,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               onClick={onPrevStep}
               disabled={isGeneratingVisual}
             >
-              <IconArrowLeft className="mr-1.5 size-3.5" />
+              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
               Back to Ad Copy
             </Button>
             <Button
@@ -1033,10 +1045,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               size="sm"
               onClick={onNextStep}
               disabled={isGeneratingVisual}
-              className="bg-primary text-primary-foreground hover:bg-primary/90 gap-2 shadow-sm"
+              className="gap-2"
             >
               Continue to Composition & Export
-              <IconArrowRight className="size-4" />
+              <IconArrowRight aria-hidden="true" className="size-4" />
             </Button>
           </div>
         </CardContent>

@@ -234,25 +234,25 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
         data-testid={`variation-card-${variation.id}`}
         data-active={isActive ? "true" : "false"}
         className={cn(
-          "bg-card flex min-w-0 flex-col justify-between rounded-xl border p-3 transition-all",
+          "flex min-w-0 flex-col justify-between rounded-xl border p-3 transition-colors",
           isActive
-            ? "border-primary ring-primary/25 shadow-sm ring-2"
-            : "border-border hover:border-primary/40"
+            ? "border-brand-gold bg-brand-gold-subtle/25 ring-brand-gold/30 shadow-surface ring-2"
+            : "border-border bg-card hover:border-brand-blue/50 hover:shadow-surface"
         )}
       >
         {/* Top Metadata Row */}
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <Badge
-              variant={isActive ? "default" : "secondary"}
-              className="text-[10px]"
+              variant={isActive ? "blue" : "secondary"}
+              className="text-[10px] font-medium"
             >
               {presetLabel}
             </Badge>
             {isActive && (
               <Badge
-                variant="outline"
-                className="border-primary/40 text-primary text-[10px]"
+                variant="gold"
+                className="text-[10px] font-medium"
               >
                 <IconCheck aria-hidden="true" className="mr-0.5 size-2.5" />
                 Active
@@ -262,7 +262,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
           {variation.lastExportResult && (
             <Badge
               variant="outline"
-              className="border-green-500/40 bg-green-500/10 text-[10px] text-green-700 dark:text-green-300"
+              className="border-emerald-300 bg-emerald-50 text-[10px] font-medium text-emerald-800"
             >
               Exported {variation.lastExportResult.format.toUpperCase()}
             </Badge>
@@ -289,14 +289,14 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
             data-testid={`select-variation-${variation.id}`}
             className="ring-offset-background focus-visible:ring-ring group -mx-0.5 mt-2 block w-full rounded-lg p-0.5 text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
           >
-            <span className="group-hover:text-primary block truncate text-xs font-semibold">
+            <span className="group-hover:text-brand-blue-strong text-foreground block truncate text-xs font-semibold">
               {variation.name}
             </span>
             <span className="text-muted-foreground block truncate text-[11px]">
               {variation.headline || "Untitled headline"}
             </span>
             <span
-              className="text-muted-foreground/80 block truncate text-[10px]"
+              className="text-muted-foreground block truncate text-[10px]"
               title={presetHint}
             >
               CTA: {variation.callToAction || config.callToAction} · Text:{" "}
@@ -380,7 +380,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               onChange={e =>
                 onBackgroundChange(variation.id, e.target.value || null)
               }
-              className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-7 w-full rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-7 w-full rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
             >
               {generatedBackgrounds.map((bg, idx) => (
                 <option key={bg.id} value={bg.id}>
@@ -623,12 +623,18 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
   )
 
   return (
-    <Card data-testid="ad-variation-manager">
-      <CardHeader className="pb-3">
+    <Card
+      data-testid="ad-variation-manager"
+      className="border-border bg-card shadow-surface overflow-hidden"
+    >
+      <CardHeader className="border-border/70 border-b pb-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <IconLayoutGrid aria-hidden="true" className="text-primary size-4 shrink-0" />
-            <CardTitle className="text-base font-semibold">
+            <IconLayoutGrid
+              aria-hidden="true"
+              className="text-brand-blue-strong size-4 shrink-0"
+            />
+            <CardTitle className="text-base font-semibold tracking-tight">
               Ad Variations & Comparison
             </CardTitle>
             <Badge variant="outline" className="font-mono text-[11px]">
@@ -636,9 +642,9 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             </Badge>
             {activeVariation && (
               <Badge
-                variant="secondary"
+                variant="gold"
                 data-testid="variation-manager-active-badge"
-                className="max-w-[200px] truncate text-[11px] font-normal"
+                className="max-w-[200px] truncate text-[11px] font-medium"
                 title={activeVariation.name}
               >
                 Active: {activeVariation.name}
@@ -689,7 +695,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
         </CardDescription>
       </CardHeader>
 
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-4 pt-4">
         <p
           role="status"
           aria-live="polite"
@@ -701,7 +707,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
         </p>
 
         {/* Toolbar: Add / Duplicate + Optional Explicit AI Copy Rewrite */}
-        <div className="bg-muted/30 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5">
+        <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <select
               aria-label="New variation preset mode"
@@ -710,7 +716,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               onChange={e =>
                 setAddMode(e.target.value as AdVariationPresetKey | "duplicate")
               }
-              className="border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 max-w-full rounded-md border px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
+              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-8 max-w-full rounded-md border px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
             >
               <option value="duplicate">Duplicate Active Variation</option>
               {AD_VARIATION_PRESET_KEYS.map(key => (
@@ -790,8 +796,8 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             className={cn(
               "flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs",
               lastBatchExportSummary.failedCount > 0
-                ? "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
-                : "border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-300"
+                ? "border-amber-300 bg-amber-50 text-amber-900"
+                : "border-emerald-300 bg-emerald-50 text-emerald-900"
             )}
           >
             <div className="flex items-center gap-2">
