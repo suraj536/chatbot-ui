@@ -229,7 +229,7 @@ describe("Phase 5.6 Stage 4 — Integrated Studio Navigation, Blocker Action Sty
     assertIntegratedLightModeTokens(studio.container)
     expect(studio.getAllByTestId("ad-canvas-preview")).toHaveLength(1)
 
-    const artboard = studio.getByRole("complementary", {
+    const artboard = studio.getByRole("main", {
       name: "Creative artboard preview"
     })
     expect(within(artboard).getByText("Live Canvas Composition")).toBeTruthy()

@@ -88,60 +88,60 @@ const STEP1_DOM_FIELD_ORDER: readonly Step1ValidationTarget[] = [
 
 const COMMERCIAL_TEXT_FIELDS: ReadonlyArray<{
   key:
-    | "brandName"
-    | "callToAction"
-    | "price"
-    | "offer"
-    | "targetAudience"
-    | "campaignObjective"
+  | "brandName"
+  | "callToAction"
+  | "price"
+  | "offer"
+  | "targetAudience"
+  | "campaignObjective"
   id: string
   label: string
   placeholder: string
   maxLength: number
 }> = [
-  {
-    key: "brandName",
-    id: "brandName",
-    label: "Brand Name",
-    placeholder: "e.g., Lumina Audio",
-    maxLength: 100
-  },
-  {
-    key: "callToAction",
-    id: "callToAction",
-    label: "Call to Action (CTA)",
-    placeholder: "e.g., Shop Now, Claim 20% Off",
-    maxLength: 60
-  },
-  {
-    key: "price",
-    id: "price",
-    label: "Price Display",
-    placeholder: "e.g., $199 or ₹4,999",
-    maxLength: 50
-  },
-  {
-    key: "offer",
-    id: "offer",
-    label: "Promotional Offer",
-    placeholder: "e.g., 20% OFF Limited Time",
-    maxLength: 100
-  },
-  {
-    key: "targetAudience",
-    id: "targetAudience",
-    label: "Target Audience",
-    placeholder: "e.g., Remote professionals and audiophiles",
-    maxLength: 300
-  },
-  {
-    key: "campaignObjective",
-    id: "campaignObjective",
-    label: "Campaign Objective",
-    placeholder: "e.g., Product launch awareness",
-    maxLength: 80
-  }
-]
+    {
+      key: "brandName",
+      id: "brandName",
+      label: "Brand Name",
+      placeholder: "e.g., Lumina Audio",
+      maxLength: 100
+    },
+    {
+      key: "callToAction",
+      id: "callToAction",
+      label: "Call to Action (CTA)",
+      placeholder: "e.g., Shop Now, Claim 20% Off",
+      maxLength: 60
+    },
+    {
+      key: "price",
+      id: "price",
+      label: "Price Display",
+      placeholder: "e.g., $199 or ₹4,999",
+      maxLength: 50
+    },
+    {
+      key: "offer",
+      id: "offer",
+      label: "Promotional Offer",
+      placeholder: "e.g., 20% OFF Limited Time",
+      maxLength: 100
+    },
+    {
+      key: "targetAudience",
+      id: "targetAudience",
+      label: "Target Audience",
+      placeholder: "e.g., Remote professionals and audiophiles",
+      maxLength: 300
+    },
+    {
+      key: "campaignObjective",
+      id: "campaignObjective",
+      label: "Campaign Objective",
+      placeholder: "e.g., Product launch awareness",
+      maxLength: 80
+    }
+  ]
 
 function isFocusableElement(
   el: HTMLElement | null
@@ -205,10 +205,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
       if (target.key === "productFeatures") {
         const removeButtons = commercialPanelRef.current
           ? Array.from(
-              commercialPanelRef.current.querySelectorAll<HTMLButtonElement>(
-                'button[data-feature-remove="true"]'
-              )
+            commercialPanelRef.current.querySelectorAll<HTMLButtonElement>(
+              'button[data-feature-remove="true"]'
             )
+          )
           : []
         const firstEnabledRemove = removeButtons.find(btn =>
           isFocusableElement(btn)
@@ -235,10 +235,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
     const targetEntry = recoveryFieldKey
       ? STEP1_DOM_FIELD_ORDER.find(
-          entry =>
-            entry.key === recoveryFieldKey &&
-            Boolean(validationErrors[entry.key])
-        )
+        entry =>
+          entry.key === recoveryFieldKey &&
+          Boolean(validationErrors[entry.key])
+      )
       : STEP1_DOM_FIELD_ORDER.find(entry => Boolean(validationErrors[entry.key]))
 
     if (!targetEntry) {
@@ -332,10 +332,10 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
     ) + (config.productFeatures.length > 0 ? 1 : 0)
 
   return (
-    <div className="space-y-5">
+    <div className="ad-properties-container space-y-3.5">
       {/* 1. Core Product Info */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-4">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base font-semibold tracking-tight">
               Product Information
@@ -348,7 +348,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             Specify your product details. AdCraft uses these to generate targeted advertising copy and visual concepts.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 pt-5">
+        <CardContent className="space-y-3 px-4 pb-4 pt-3.5">
           {/* Product Name */}
           <div className="space-y-2">
             <div className="flex items-center justify-between gap-2">
@@ -372,18 +372,18 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               onChange={e => onConfigChange("productName", e.target.value)}
               className={cn(
                 validationErrors.productName &&
-                  "border-destructive focus-visible:ring-destructive"
+                "border-destructive focus-visible:ring-destructive"
               )}
             />
             {validationErrors.productName && (
               <p
                 id="productName-error"
                 role="alert"
-                className="text-destructive flex items-center gap-1 text-xs"
+                className="text-destructive flex min-w-0 items-start gap-1 break-words text-xs"
               >
                 <IconAlertCircle
                   aria-hidden="true"
-                  className="size-3.5 shrink-0"
+                  className="mt-0.5 size-3.5 shrink-0"
                 />
                 {validationErrors.productName}
               </p>
@@ -420,18 +420,18 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               placeholder="Describe your product's key benefits, unique features, and the primary problem it solves for customers..."
               className={cn(
                 validationErrors.productDescription &&
-                  "border-destructive focus-visible:ring-destructive"
+                "border-destructive focus-visible:ring-destructive"
               )}
             />
             {validationErrors.productDescription && (
               <p
                 id="productDescription-error"
                 role="alert"
-                className="text-destructive flex items-center gap-1 text-xs"
+                className="text-destructive flex min-w-0 items-start gap-1 break-words text-xs"
               >
                 <IconAlertCircle
                   aria-hidden="true"
-                  className="size-3.5 shrink-0"
+                  className="mt-0.5 size-3.5 shrink-0"
                 />
                 {validationErrors.productDescription}
               </p>
@@ -442,7 +442,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
       {/* 2. Format & Strategy */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-4">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base font-semibold tracking-tight">
               Creative Format & Strategy
@@ -455,7 +455,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             Choose the target canvas aspect ratio, publishing platform, and tone of voice.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-5">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Format Selection Cards */}
           <div className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">
@@ -464,7 +464,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                 {AD_FORMATS[config.format].width} × {AD_FORMATS[config.format].height} px
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="ad-prop-format-grid">
               {(Object.keys(AD_FORMATS) as AdFormatName[]).map(formatKey => {
                 const format = AD_FORMATS[formatKey]
                 const isSelected = config.format === formatKey
@@ -511,15 +511,15 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
           </div>
 
           {/* Platform & Tone Selectors */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="ad-prop-grid-2">
             {/* Platform */}
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="platformSelect">Target Platform</Label>
               <select
                 id="platformSelect"
                 value={config.platform}
                 onChange={e => onConfigChange("platform", e.target.value as AdPlatform)}
-                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full min-w-0 max-w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 {AD_PLATFORMS.map(p => (
                   <option key={p} value={p} className="capitalize">
@@ -530,13 +530,13 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             </div>
 
             {/* Tone */}
-            <div className="space-y-2">
+            <div className="min-w-0 space-y-2">
               <Label htmlFor="toneSelect">Brand Tone</Label>
               <select
                 id="toneSelect"
                 value={config.tone}
                 onChange={e => onConfigChange("tone", e.target.value as AdTone)}
-                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-10 w-full min-w-0 max-w-full rounded-md border px-3 py-2 text-sm capitalize focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 {AD_TONES.map(t => (
                   <option key={t} value={t} className="capitalize">
@@ -551,7 +551,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
       {/* 3. Visual Assets (Product Image & Logo) */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-4">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <CardTitle className="text-base font-semibold tracking-tight">
               Visual Assets
@@ -564,7 +564,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
             Upload your isolated product photography and optional brand logo. Images are stored securely in browser memory only.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-5">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Product Image Uploader */}
           <div className="space-y-2">
             <Label className="flex flex-wrap items-center justify-between gap-2">
@@ -694,9 +694,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               <p
                 id="productImage-error"
                 role="alert"
-                className="text-destructive flex items-center gap-1 text-xs"
+                className="text-destructive flex min-w-0 items-start gap-1 break-words text-xs"
               >
-                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                <IconAlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                 {validationErrors.productImage}
               </p>
             )}
@@ -816,9 +816,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               <p
                 id="logoImage-error"
                 role="alert"
-                className="text-destructive flex items-center gap-1 text-xs"
+                className="text-destructive flex min-w-0 items-start gap-1 break-words text-xs"
               >
-                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                <IconAlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                 {validationErrors.logoImage}
               </p>
             )}
@@ -828,7 +828,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
       {/* 4. Optional Campaign & Commercial Details */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className={cn("pb-4", showAdvanced && "border-border/70 border-b")}>
+        <CardHeader className={cn("px-4 py-3", showAdvanced && "border-border/70 border-b")}>
           <div className="space-y-1.5">
             <CardTitle className="text-base font-semibold tracking-tight">
               <button
@@ -868,14 +868,14 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
           <CardContent
             ref={commercialPanelRef}
             id="commercial-details-panel"
-            className="space-y-4 pt-5"
+            className="space-y-3.5 px-4 pb-4 pt-3.5"
           >
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="ad-prop-grid-2">
               {COMMERCIAL_TEXT_FIELDS.map(field => {
                 const fieldError = validationErrors[field.key]
                 const errorId = `${field.id}-error`
                 return (
-                  <div key={field.key} className="space-y-1.5">
+                  <div key={field.key} className="min-w-0 space-y-1.5">
                     <Label htmlFor={field.id}>{field.label}</Label>
                     <Input
                       id={field.id}
@@ -887,18 +887,18 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       onChange={e => onConfigChange(field.key, e.target.value)}
                       className={cn(
                         fieldError &&
-                          "border-destructive focus-visible:ring-destructive"
+                        "border-destructive focus-visible:ring-destructive"
                       )}
                     />
                     {fieldError && (
                       <p
                         id={errorId}
                         role="alert"
-                        className="text-destructive flex items-center gap-1 text-xs"
+                        className="text-destructive flex min-w-0 items-start gap-1 break-words text-xs"
                       >
                         <IconAlertCircle
                           aria-hidden="true"
-                          className="size-3.5 shrink-0"
+                          className="mt-0.5 size-3.5 shrink-0"
                         />
                         {fieldError}
                       </p>
@@ -908,7 +908,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
               })}
 
               {/* Product Features */}
-              <div className="space-y-2 sm:col-span-2">
+              <div className="ad-prop-span-2 min-w-0 space-y-2">
                 <div className="flex items-center justify-between">
                   <Label htmlFor="featureInput">Key Product Features (Optional)</Label>
                   <span className="text-muted-foreground text-xs">
@@ -937,7 +937,7 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                     }}
                     className={cn(
                       validationErrors.productFeatures &&
-                        "border-destructive focus-visible:ring-destructive"
+                      "border-destructive focus-visible:ring-destructive"
                     )}
                   />
                   <Button
@@ -957,9 +957,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                       <Badge
                         key={index}
                         variant="secondary"
-                        className="gap-1.5 py-1 pl-2.5 pr-1.5 text-xs font-normal"
+                        className="max-w-full gap-1.5 py-1 pl-2.5 pr-1.5 text-xs font-normal"
                       >
-                        <span className="max-w-[280px] truncate">{feat}</span>
+                        <span className="min-w-0 truncate">{feat}</span>
                         <button
                           type="button"
                           data-feature-remove="true"
@@ -979,9 +979,9 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
                     id="productFeatures-error"
                     role="alert"
                     tabIndex={-1}
-                    className="text-destructive ring-offset-background focus-visible:ring-ring flex items-center gap-1 rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                    className="text-destructive ring-offset-background focus-visible:ring-ring flex min-w-0 items-start gap-1 break-words rounded-sm text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
                   >
-                    <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                    <IconAlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                     {validationErrors.productFeatures}
                   </p>
                 )}
@@ -993,13 +993,13 @@ export const AdStudioConfigStep: FC<AdStudioConfigStepProps> = ({
 
       {/* 5. Advance Step Action */}
       <div className="border-border bg-card shadow-surface flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3">
-        <p className="text-muted-foreground text-xs">
+        <p className="text-muted-foreground min-w-0 flex-1 text-xs">
           Step 1 of 4: Setup parameters before generating AI advertising copy.
         </p>
         <Button
           type="button"
           onClick={onContinue}
-          className="h-auto min-h-10 gap-2 whitespace-normal py-2 text-center"
+          className="h-auto min-h-10 w-full gap-2 whitespace-normal py-2 text-center sm:w-auto"
         >
           <span>Continue to Copy Generation</span>
           <IconArrowRight aria-hidden="true" className="size-4 shrink-0" />

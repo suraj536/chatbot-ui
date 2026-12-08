@@ -203,17 +203,19 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
     : `Live composed advertisement preview (${activeFormat.width} by ${activeFormat.height} pixels)`
 
   return (
-    <div className={cn(compact ? "space-y-1.5" : "space-y-3", className)}>
+    <div className={cn(compact ? "space-y-1.5" : "space-y-2.5", className)}>
       <div
         className={cn(
           "border-border bg-secondary/80 relative flex w-full items-center justify-center overflow-hidden rounded-lg border",
-          compact ? "p-1.5" : "p-3"
+          compact ? "p-1" : "p-2.5 sm:p-3.5"
         )}
       >
         <div
           data-testid="ad-canvas-aspect-frame"
+          data-format={activeFormat.name}
+          data-compact={compact ? "true" : "false"}
           className={cn(
-            "border-border bg-card shadow-surface relative w-full overflow-hidden rounded-md border",
+            "ad-artboard-frame border-border bg-card shadow-surface relative w-full overflow-hidden rounded-md border",
             compact
               ? "max-w-[260px]"
               : activeFormat.name === "story"
@@ -270,14 +272,28 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {compositionInput.badgeText && (
-                  <span className="rounded px-2 py-0.5 text-[10px] font-semibold">
+                  <span className="border-border bg-secondary text-foreground rounded border px-2 py-0.5 text-[10px] font-semibold">
                     {compositionInput.badgeText}
                   </span>
                 )}
-                <span className="rounded px-2.5 py-1 text-[10px] font-semibold">
+                <span className="bg-primary text-primary-foreground rounded px-2.5 py-1 text-[10px] font-semibold">
                   {compositionInput.callToAction}
                 </span>
               </div>
+            </div>
+          )}
+
+          {!compact && !compositionInput && !displayError && !isRendering && (
+            <div
+              data-testid="ad-canvas-empty-state"
+              className="text-muted-foreground absolute inset-0 flex flex-col items-center justify-center p-4 text-center"
+            >
+              <p className="text-foreground text-xs font-medium">
+                Canvas ready for composition
+              </p>
+              <p className="mt-1 max-w-[240px] text-[11px]">
+                Complete required headline, copy, CTA, and background to render the live HTML5 Canvas.
+              </p>
             </div>
           )}
 
@@ -285,7 +301,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
             <div
               aria-hidden={compact ? "true" : undefined}
               aria-live={compact ? undefined : "polite"}
-              className="border-border bg-card/90 text-foreground shadow-surface absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium backdrop-blur-sm"
+              className="border-brand-blue/30 bg-card/95 text-brand-blue-strong shadow-surface absolute right-2 top-2 flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10px] font-medium backdrop-blur-sm"
             >
               <IconLoader2 aria-hidden="true" className="size-3 animate-spin" />
               Rendering
@@ -295,7 +311,7 @@ export const AdCanvasPreview: FC<AdCanvasPreviewProps> = ({
       </div>
 
       {showMetaFooter && renderedDimensions && !displayError && (
-        <p className="text-muted-foreground text-center text-[11px]">
+        <p className="border-border bg-secondary/60 text-muted-foreground rounded-md border px-3 py-1.5 text-center text-[11px]">
           HTML5 Canvas rendered at {renderedDimensions.width} ×{" "}
           {renderedDimensions.height} px ({activeFormat.label})
         </p>

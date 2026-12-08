@@ -330,17 +330,17 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
         className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring flex items-start gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
       >
         <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-        <div className="flex-1 space-y-2">
+        <div className="min-w-0 flex-1 space-y-2">
           <div>
             <p className="font-semibold">{title}</p>
-            <p className="text-muted-foreground mt-0.5">{displayMessage}</p>
+            <p className="text-muted-foreground mt-0.5 break-words">{displayMessage}</p>
             {showDiagnosticMetadata && diagnosticParts.length > 0 && (
-              <p className="text-muted-foreground mt-1.5 font-mono text-[11px]">
+              <p className="text-muted-foreground mt-1.5 break-all font-mono text-[11px]">
                 {diagnosticParts.join(". ")}
               </p>
             )}
             {showDiagnosticMetadata && providerReason && (
-              <p className="text-muted-foreground/90 mt-1 text-[11px]">
+              <p className="text-muted-foreground/90 mt-1 break-words text-[11px]">
                 Details: {providerReason}
               </p>
             )}
@@ -407,7 +407,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
       <legend className="text-foreground text-xs font-semibold">
         Copy Generation Provider
       </legend>
-      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+      <div className="grid grid-cols-1 gap-2">
         {COPY_PROVIDER_OPTIONS.map(opt => {
           const isSelected = activeProvider === opt.id
           return (
@@ -428,13 +428,13 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
                 onChange={() => onCopyProviderChange?.(opt.id)}
                 className="sr-only"
               />
-              <div className="flex w-full items-center justify-between gap-1.5">
+              <div className="flex w-full flex-wrap items-center justify-between gap-1.5">
                 <span className="text-foreground text-xs font-semibold">
                   {opt.name}
                 </span>
                 <Badge
                   variant={isSelected ? "gold" : "outline"}
-                  className="h-4 px-1.5 text-[10px]"
+                  className="h-4 shrink-0 px-1.5 text-[10px]"
                 >
                   {opt.badge}
                 </Badge>
@@ -455,7 +455,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
         <div
           className={cn(
             "border-border bg-secondary/50 rounded-md border px-3 py-2 text-left text-[11px]",
-            compact ? "w-full sm:w-auto sm:max-w-[280px]" : "mx-auto w-full max-w-md"
+            compact ? "w-full min-w-0" : "mx-auto w-full max-w-md"
           )}
         >
           <p className="text-foreground font-medium">
@@ -476,15 +476,15 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
     return (
       <div
         className={cn(
-          "space-y-1.5 text-left",
-          compact ? "w-full sm:w-auto sm:min-w-[260px]" : "mx-auto w-full max-w-md"
+          "min-w-0 space-y-1.5 text-left",
+          compact ? "w-full" : "mx-auto w-full max-w-md"
         )}
       >
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5">
           <Label htmlFor={selectId} className="text-xs font-semibold">
             {labelText}
           </Label>
-          <span className="text-muted-foreground font-mono text-[11px]">
+          <span className="text-muted-foreground max-w-full truncate font-mono text-[11px]">
             {selectedCopyModel}
           </span>
         </div>
@@ -493,7 +493,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           aria-label={ariaLabelText}
           value={selectedCopyModel}
           onChange={e => onCopyModelChange?.(e.target.value as SupportedCopyModel)}
-          className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+          className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full min-w-0 max-w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
         >
           {activeModelOptions.map(option => (
             <option key={option.id} value={option.id}>
@@ -596,7 +596,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   if (!generatedCopy) {
     return (
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-4">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <Badge variant="gold" className="text-xs font-medium">
               Step 2 of 4
@@ -617,58 +617,58 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
               : `AdCraft AI connects to ${providerDisplayName} to transform your Step 1 product configuration into multi-channel ad copy, headline variations, and visual diffusion prompts.`}
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-5 pt-5">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Error Banner if Previous Generation Failed */}
           {renderCopyErrorBanner("Copy Generation Error")}
 
           {/* Configuration Summary Card */}
-          <div className="border-border bg-secondary/50 rounded-lg border p-4">
+          <div className="border-border bg-secondary/50 rounded-lg border p-3">
             <p className="text-foreground text-xs font-semibold">
               Parameters Configured in Step 1:
             </p>
-            <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
-              <div>
+            <div className="ad-prop-grid-2 mt-3 text-xs">
+              <div className="min-w-0 break-words">
                 <span className="text-muted-foreground">Product Name: </span>
                 <span className="text-foreground font-medium">{config.productName || "—"}</span>
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-muted-foreground">Platform: </span>
                 <span className="text-foreground font-medium capitalize">{config.platform}</span>
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-muted-foreground">Tone: </span>
                 <span className="text-foreground font-medium capitalize">{config.tone}</span>
               </div>
-              <div>
+              <div className="min-w-0">
                 <span className="text-muted-foreground">Format: </span>
                 <span className="text-foreground font-medium">{currentFormat.label} ({currentFormat.aspectRatio})</span>
               </div>
               {config.brandName && (
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="text-muted-foreground">Brand: </span>
                   <span className="text-foreground font-medium">{config.brandName}</span>
                 </div>
               )}
               {config.targetAudience && (
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="text-muted-foreground">Target Audience: </span>
                   <span className="text-foreground font-medium">{config.targetAudience}</span>
                 </div>
               )}
               {config.price && (
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="text-muted-foreground">Price: </span>
                   <span className="text-foreground font-medium">{config.price}</span>
                 </div>
               )}
               {config.offer && (
-                <div>
+                <div className="min-w-0 break-words">
                   <span className="text-muted-foreground">Offer: </span>
                   <span className="text-foreground font-medium">{config.offer}</span>
                 </div>
               )}
               {config.productFeatures && config.productFeatures.length > 0 && (
-                <div className="sm:col-span-2">
+                <div className="ad-prop-span-2 min-w-0 break-words">
                   <span className="text-muted-foreground">Key Features: </span>
                   <span className="text-foreground font-medium">{config.productFeatures.join(", ")}</span>
                 </div>
@@ -677,7 +677,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
           </div>
 
           {/* Action Trigger Card */}
-          <div className="border-border bg-secondary/35 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-6 text-center">
+          <div className="border-border bg-secondary/35 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-4 text-center">
             <div className="border-brand-gold/30 bg-brand-gold-subtle text-brand-gold-text shadow-surface mb-3 flex size-12 items-center justify-center rounded-full border">
               <IconSparkles aria-hidden="true" className="size-6" />
             </div>
@@ -723,7 +723,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
   // STATE C: Copy Generated & Editable
   // ---------------------------------------------------------------------------
   return (
-    <div className="space-y-5">
+    <div className="ad-properties-container space-y-3.5">
       {/* Stale Warning Banner if Step 1 Config Changed */}
       {isCopyStale && (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-900">
@@ -768,7 +768,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
 
       {/* Main Copy Review & Editing Card */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 space-y-3 border-b pb-4">
+        <CardHeader className="border-border/70 space-y-2.5 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="gold" className="text-xs font-medium">
@@ -791,21 +791,17 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
                 </Badge>
               )}
             </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {renderModelSelector("copyModelSelectCompact", true)}
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onGenerateCopy()}
-                className="h-9 gap-1.5 text-xs"
-              >
-                <IconRefresh aria-hidden="true" className="size-3.5" />
-                Regenerate Copy
-              </Button>
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onGenerateCopy()}
+              className="h-8 gap-1.5 text-xs"
+            >
+              <IconRefresh aria-hidden="true" className="size-3.5" />
+              Regenerate Copy
+            </Button>
           </div>
-          {renderProviderSelector("copyProviderReview")}
-          <div className="pt-1">
+          <div>
             <CardTitle className="text-lg font-semibold tracking-tight">
               Review & Refine Advertising Copy
             </CardTitle>
@@ -815,10 +811,14 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
                 : "Fine-tune the editable copy fields below or apply an AI alternative. All updates sync with the creative frame in real time."}
             </CardDescription>
           </div>
+          <div className="border-border bg-secondary/35 space-y-3 rounded-lg border p-3.5">
+            {renderProviderSelector("copyProviderReview")}
+            {renderModelSelector("copyModelSelectCompact", true)}
+          </div>
         </CardHeader>
 
-        <CardContent className="space-y-6 pt-5">
-          <div className="space-y-5">
+        <CardContent className="space-y-4 px-4 pb-4 pt-3.5">
+          <div className="space-y-3.5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-muted-foreground text-[11px] font-semibold uppercase tracking-wider">
                 Editable Ad Copy Fields
@@ -1269,7 +1269,7 @@ export const AdStudioCopyStep: FC<AdStudioCopyStepProps> = ({
             <Button
               size="sm"
               onClick={onNextStep}
-              className="h-auto min-h-9 gap-2 whitespace-normal py-1.5 text-center"
+              className="h-auto min-h-9 w-full gap-2 whitespace-normal py-1.5 text-center sm:w-auto"
             >
               Continue to Background Generation
               <IconArrowRight aria-hidden="true" className="size-4 shrink-0" />

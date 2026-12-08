@@ -81,6 +81,7 @@ export interface AdStudioComposeStepProps {
   exportError: string | null
   lastExportResult: LastExportResult | null
   showInlinePreview?: boolean
+  showInlineVariations?: boolean
   variations?: AdVariation[]
   activeVariationId?: string
   activeVariationName?: string
@@ -163,7 +164,7 @@ const PRESET_ACCENT_SWATCHES = [
 ]
 
 const PRODUCT_SELECT_CLASS =
-  "border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 w-full rounded-md border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
+  "border-input bg-background ring-offset-background focus-visible:ring-ring flex h-8 w-full min-w-0 max-w-full rounded-md border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
 
 const CHECKBOX_CLASS =
   "ring-offset-background focus-visible:ring-ring size-3.5 cursor-pointer rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
@@ -295,6 +296,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   exportError,
   lastExportResult,
   showInlinePreview = true,
+  showInlineVariations = true,
   variations,
   activeVariationId,
   activeVariationName,
@@ -394,60 +396,64 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
   ])
 
   return (
-    <div className="space-y-5">
-      {/* Header Card */}
-      <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="pb-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge variant="gold" className="text-xs font-medium">
-                Step 4 of 4
+    <div className="ad-properties-container space-y-3.5">
+      {/* Active Variation & Context Bar */}
+      <div
+        data-testid="step4-context-bar"
+        className="border-border bg-secondary/45 space-y-1.5 rounded-lg border px-3.5 py-2.5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="gold" className="text-xs font-medium">
+              Step 4 of 4
+            </Badge>
+            {activeVariationName && (
+              <Badge
+                variant="blue"
+                data-testid="active-variation-badge"
+                className="max-w-full truncate text-xs font-medium"
+              >
+                Editing: {activeVariationName}
               </Badge>
-              {activeVariationName && (
-                <Badge
-                  variant="blue"
-                  data-testid="active-variation-badge"
-                  className="text-xs font-medium"
-                >
-                  Editing: {activeVariationName}
-                </Badge>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {onRestoreVariation && activeVariationId && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={() => onRestoreVariation(activeVariationId)}
-                  className="h-8 gap-1.5 text-xs"
-                >
-                  <IconRestore aria-hidden="true" className="size-3.5" />
-                  Restore Original Variation
-                </Button>
-              )}
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {onRestoreVariation && activeVariationId && (
               <Button
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                onClick={onPrevStep}
+                onClick={() => onRestoreVariation(activeVariationId)}
+                className="h-8 gap-1.5 text-xs"
               >
-                <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
-                Back to Background Generation
+                <IconRestore aria-hidden="true" className="size-3.5" />
+                Restore Original Variation
               </Button>
-            </div>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onPrevStep}
+            >
+              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
+              Back to Background Generation
+            </Button>
           </div>
-          <CardTitle className="mt-2 text-lg font-semibold tracking-tight">
+        </div>
+        <div>
+          <p className="text-foreground text-sm font-semibold tracking-tight">
             Edit, Refine & Export Advertisement
-          </CardTitle>
-          <CardDescription className="text-xs">
+          </p>
+          <p className="text-muted-foreground mt-0.5 text-xs">
             Compare variations, fine-tune copy, placement, layout spacing, and colors directly on your composed creative without regenerating AI assets.
-          </CardDescription>
-        </CardHeader>
-      </Card>
+          </p>
+        </div>
+      </div>
 
       {/* Multiple Ad Variations Manager */}
-      {variations &&
+      {showInlineVariations &&
+        variations &&
         activeVariationId &&
         onSelectVariation &&
         onGeneratePresetVariations &&
@@ -506,9 +512,190 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         </Card>
       )}
 
-      {/* 1. Edit Advertisement Text */}
+      {/* 1. Export & Download (Immediately accessible above the fold in Step 4) */}
+      <Card
+        data-testid="step4-export-card"
+        className="border-border bg-card shadow-surface overflow-hidden"
+      >
+        <CardHeader className="border-border/70 border-b px-4 py-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="text-base font-semibold tracking-tight">
+              Export Edited Advertisement
+            </CardTitle>
+            <Badge variant="blue" className="font-mono text-xs font-medium">
+              {formatMeta.width} × {formatMeta.height} px
+            </Badge>
+          </div>
+          <CardDescription className="text-xs">
+            Renders all your text, layout, placement, and appearance edits through the AdCraft Canvas engine and downloads immediately.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2.5 px-4 pb-3 pt-2.5">
+          <div className="ad-prop-grid-2">
+            <div className="min-w-0 space-y-1">
+              <Label htmlFor="compose-exportFormat" className="text-xs font-semibold">
+                Export Image Format
+              </Label>
+              <select
+                id="compose-exportFormat"
+                value={exportFormat}
+                onChange={e =>
+                  onExportFormatChange(e.target.value as AdExportFormat)
+                }
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-8 w-full min-w-0 max-w-full rounded-md border px-2.5 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              >
+                <option value="png">PNG (Lossless Best Quality)</option>
+                <option value="jpeg">JPEG (Smaller File Size)</option>
+                <option value="webp">WebP (Modern Web Optimized)</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <div className="flex items-center justify-between">
+                <Label
+                  htmlFor="compose-exportQuality"
+                  className="text-xs font-semibold"
+                >
+                  Compression Quality
+                </Label>
+                <span className="font-mono text-[11px]">
+                  {exportFormat === "png"
+                    ? "Lossless (100%)"
+                    : `${Math.round(exportQuality * 100)}%`}
+                </span>
+              </div>
+              <input
+                id="compose-exportQuality"
+                type="range"
+                min={0.7}
+                max={1.0}
+                step={0.02}
+                value={exportQuality}
+                aria-valuetext={
+                  exportFormat === "png"
+                    ? "Lossless (100%)"
+                    : `${Math.round(exportQuality * 100)}%`
+                }
+                disabled={exportFormat === "png"}
+                onChange={e =>
+                  onExportQualityChange(Number(e.target.value))
+                }
+                className={RANGE_SLIDER_CLASS}
+              />
+            </div>
+          </div>
+
+          {exportError && (
+            <div
+              role="alert"
+              className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-2.5 text-xs"
+            >
+              <IconAlertCircle
+                aria-hidden="true"
+                className="mt-0.5 size-4 shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="font-semibold">Export Failed</p>
+                <p className="text-muted-foreground mt-0.5 break-words">{exportError}</p>
+              </div>
+            </div>
+          )}
+
+          {lastExportResult && !exportError && (
+            <div
+              role="status"
+              aria-live="polite"
+              aria-atomic="true"
+              className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-2.5 text-xs text-emerald-900"
+            >
+              <div className="flex min-w-0 items-start gap-2">
+                <IconCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-emerald-700" />
+                <span className="min-w-0 break-words">
+                  Downloaded{" "}
+                  <strong className="break-all font-mono">
+                    {lastExportResult.fileName}
+                  </strong>{" "}
+                  ({lastExportResult.dimensions.width} ×{" "}
+                  {lastExportResult.dimensions.height},{" "}
+                  {Math.max(1, Math.round(lastExportResult.byteSize / 1024))} KB)
+                </span>
+              </div>
+            </div>
+          )}
+
+          <div className="border-border/70 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={onPrevStep}
+              className="h-8 px-2.5 text-xs"
+            >
+              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
+              Back to Background Generation
+            </Button>
+            <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
+              {variations &&
+                variations.length > 1 &&
+                onExportAllVariations && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={
+                      isExporting || isGeneratingCopy || !hasExportableVariation
+                    }
+                    onClick={() => onExportAllVariations()}
+                    className="h-8 w-full gap-1.5 text-xs sm:w-auto"
+                  >
+                    {isExporting ? (
+                      <IconLoader2
+                        aria-hidden="true"
+                        className="size-3.5 animate-spin"
+                      />
+                    ) : (
+                      <IconDownload aria-hidden="true" className="size-3.5" />
+                    )}
+                    Export All ({variations.length})
+                  </Button>
+                )}
+              <Button
+                type="button"
+                size="sm"
+                disabled={
+                  isExporting ||
+                  isGeneratingCopy ||
+                  Boolean(compositionInputError)
+                }
+                onClick={() => onExportAd()}
+                className="h-auto min-h-8 w-full gap-1.5 whitespace-normal py-1.5 text-center text-xs font-semibold sm:w-auto"
+              >
+                {isExporting ? (
+                  <>
+                    <IconLoader2
+                      aria-hidden="true"
+                      className="size-3.5 animate-spin"
+                    />
+                    Rendering & Exporting...
+                  </>
+                ) : (
+                  <>
+                    <IconDownload
+                      aria-hidden="true"
+                      className="text-brand-gold size-3.5"
+                    />
+                    Export & Download Advertisement
+                  </>
+                )}
+              </Button>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* 2. Edit Advertisement Text */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-3.5">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <IconTypography
@@ -534,7 +721,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Edits update the Canvas creative immediately while keeping your generated copy and background intact.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 pt-4">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Headline */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
@@ -693,7 +880,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           </div>
 
           {/* Promotional Badge & CTA */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="ad-prop-grid-2 border-border/70 border-t pt-4">
             <div className="space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <Label htmlFor="compose-badgeText" className="text-xs font-semibold">
@@ -751,7 +938,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
 
       {/* 2. Layout & Placement Controls */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-3.5">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <IconLayout
@@ -777,7 +964,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Adjust text block position, alignment, product framing, and spacing safely inside {formatMeta.label} margins.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 pt-4">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Text Placement */}
           <fieldset className="space-y-1.5">
             <legend className="text-foreground text-xs font-semibold">
@@ -812,8 +999,8 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           </fieldset>
 
           {/* Text Alignment & Layout Spacing */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
+          <div className="ad-prop-grid-2 border-border/70 border-t pt-4">
+            <div className="min-w-0 space-y-1.5">
               <Label htmlFor="compose-textAlign" className="text-xs font-semibold">
                 Text Alignment
               </Label>
@@ -828,7 +1015,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                       : (e.target.value as "left" | "center" | "right")
                   )
                 }
-                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full min-w-0 max-w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
               >
                 <option value="auto">Auto (Format Default)</option>
                 <option value="left">Left</option>
@@ -900,7 +1087,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
         data-testid="product-integration-card"
         className="border-border bg-card shadow-surface overflow-hidden"
       >
-        <CardHeader className="border-border/70 border-b pb-3.5">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <IconPhoto
@@ -945,7 +1132,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Position, scale, layer, and integrate your product cutout cleanly inside {formatMeta.label} safe margins without touching copy or regenerating backgrounds.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 pt-4">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {onProductImageSelect && (
             <input
               ref={productUploadRef}
@@ -1078,7 +1265,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </fieldset>
 
               {/* Positioning, Alignment & Scale */}
-              <div className="border-border bg-secondary/35 grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-2">
+              <div className="ad-prop-grid-2 border-border/70 border-t pt-4">
                 <fieldset className="space-y-1.5">
                   <legend className="text-muted-foreground text-[11px] font-medium">
                     Product Position
@@ -1144,7 +1331,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                   </select>
                 </div>
 
-                <div className="space-y-1.5 sm:col-span-2">
+                <div className="ad-prop-span-2 min-w-0 space-y-1.5">
                   <div className="flex items-center justify-between">
                     <Label
                       htmlFor="compose-productScale"
@@ -1246,7 +1433,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </div>
 
               {/* Visual Separation, Layering & Opacity */}
-              <div className="grid grid-cols-1 gap-4 rounded-lg border p-3.5 sm:grid-cols-3">
+              <div className="ad-prop-grid-3 border-border/70 border-t pt-4">
                 <div className="space-y-1.5">
                   <Label
                     htmlFor="compose-productTreatment"
@@ -1327,7 +1514,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               </div>
 
               {/* Shadow Styling Controls */}
-              <div className="space-y-3 rounded-lg border p-3.5">
+              <div className="border-border/70 space-y-3 border-t pt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-semibold">
                     Product Shadow Styling
@@ -1351,7 +1538,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
                 </div>
 
                 {isProductShadowEnabled && (
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="ad-prop-grid-2">
                     <div className="space-y-1">
                       <div className="flex items-center justify-between">
                         <Label
@@ -1526,7 +1713,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
 
       {/* 3. Appearance & Readability Customization */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-3.5">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex items-center gap-2">
             <IconPalette
               aria-hidden="true"
@@ -1540,9 +1727,9 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
             Customize text contrast, CTA accent color, scrim overlay, solid background fill, and font scale.
           </CardDescription>
         </CardHeader>
-        <CardContent className="space-y-4 pt-4">
+        <CardContent className="space-y-3.5 px-4 pb-4 pt-3.5">
           {/* Text Theme & Custom Text Color */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="ad-prop-grid-2">
             <fieldset className="space-y-1.5">
               <legend className="text-xs font-semibold leading-none">
                 Text Theme
@@ -1618,7 +1805,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           </div>
 
           {/* CTA / Badge Accent & Text Color */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="ad-prop-grid-2 border-border/70 border-t pt-4">
             <div className="space-y-1.5">
               <Label
                 htmlFor="compose-accentColor"
@@ -1735,7 +1922,7 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
           </div>
 
           {/* Scrim Tint, Overlay Strength & Typography Scale */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="ad-prop-grid-3 border-border/70 border-t pt-4">
             <div className="space-y-1.5">
               <Label
                 htmlFor="compose-primaryColor"
@@ -1871,171 +2058,6 @@ export const AdStudioComposeStep: FC<AdStudioComposeStepProps> = ({
               <span>{contrastWarning}</span>
             </div>
           )}
-        </CardContent>
-      </Card>
-
-      {/* 4. Export & Download */}
-      <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <CardTitle className="text-base font-semibold tracking-tight">
-              Export Edited Advertisement
-            </CardTitle>
-            <Badge variant="blue" className="font-mono text-xs font-medium">
-              {formatMeta.width} × {formatMeta.height} px
-            </Badge>
-          </div>
-          <CardDescription className="text-xs">
-            Renders all your text, layout, placement, and appearance edits through the AdCraft Canvas engine and downloads immediately.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-4 pt-4">
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="compose-exportFormat" className="text-xs font-semibold">
-                Export Image Format
-              </Label>
-              <select
-                id="compose-exportFormat"
-                value={exportFormat}
-                onChange={e =>
-                  onExportFormatChange(e.target.value as AdExportFormat)
-                }
-                className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-9 w-full rounded-md border px-3 py-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
-              >
-                <option value="png">PNG (Lossless Best Quality)</option>
-                <option value="jpeg">JPEG (Smaller File Size)</option>
-                <option value="webp">WebP (Modern Web Optimized)</option>
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <Label
-                  htmlFor="compose-exportQuality"
-                  className="text-xs font-semibold"
-                >
-                  Compression Quality
-                </Label>
-                <span className="font-mono text-[11px]">
-                  {exportFormat === "png"
-                    ? "Lossless (100%)"
-                    : `${Math.round(exportQuality * 100)}%`}
-                </span>
-              </div>
-              <input
-                id="compose-exportQuality"
-                type="range"
-                min={0.7}
-                max={1.0}
-                step={0.02}
-                value={exportQuality}
-                aria-valuetext={
-                  exportFormat === "png"
-                    ? "Lossless (100%)"
-                    : `${Math.round(exportQuality * 100)}%`
-                }
-                disabled={exportFormat === "png"}
-                onChange={e =>
-                  onExportQualityChange(Number(e.target.value))
-                }
-                className={RANGE_SLIDER_CLASS}
-              />
-            </div>
-          </div>
-
-          {exportError && (
-            <div
-              role="alert"
-              className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-3 text-xs"
-            >
-              <IconAlertCircle
-                aria-hidden="true"
-                className="mt-0.5 size-4 shrink-0"
-              />
-              <div>
-                <p className="font-semibold">Export Failed</p>
-                <p className="text-muted-foreground mt-0.5">{exportError}</p>
-              </div>
-            </div>
-          )}
-
-          {lastExportResult && !exportError && (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-2 rounded-lg border border-emerald-300 bg-emerald-50 p-3 text-xs text-emerald-900"
-            >
-              <div className="flex items-center gap-2">
-                <IconCheck aria-hidden="true" className="size-4 shrink-0 text-emerald-700" />
-                <span>
-                  Downloaded{" "}
-                  <strong className="font-mono">
-                    {lastExportResult.fileName}
-                  </strong>{" "}
-                  ({lastExportResult.dimensions.width} ×{" "}
-                  {lastExportResult.dimensions.height},{" "}
-                  {Math.max(1, Math.round(lastExportResult.byteSize / 1024))} KB)
-                </span>
-              </div>
-            </div>
-          )}
-
-          <div className="border-border/70 flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={onPrevStep}
-            >
-              <IconArrowLeft aria-hidden="true" className="mr-1.5 size-3.5" />
-              Back to Background Generation
-            </Button>
-            <div className="flex flex-wrap items-center gap-2">
-              {variations &&
-                variations.length > 1 &&
-                onExportAllVariations && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      isExporting || isGeneratingCopy || !hasExportableVariation
-                    }
-                    onClick={() => onExportAllVariations()}
-                    className="gap-2"
-                  >
-                    <IconDownload aria-hidden="true" className="size-4" />
-                    Export All ({variations.length})
-                  </Button>
-                )}
-              <Button
-                type="button"
-                size="sm"
-                disabled={
-                  isExporting ||
-                  isGeneratingCopy ||
-                  Boolean(compositionInputError)
-                }
-                onClick={() => onExportAd()}
-                className="gap-2"
-              >
-                {isExporting ? (
-                  <>
-                    <IconLoader2
-                      aria-hidden="true"
-                      className="size-4 animate-spin"
-                    />
-                    Rendering & Exporting...
-                  </>
-                ) : (
-                  <>
-                    <IconDownload aria-hidden="true" className="size-4" />
-                    Export & Download Advertisement
-                  </>
-                )}
-              </Button>
-            </div>
-          </div>
         </CardContent>
       </Card>
     </div>

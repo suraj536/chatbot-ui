@@ -197,8 +197,7 @@ describe("Phase 5.5 Step 4 — AdVariationManager Accessibility & Keyboard Inter
     const grid = getByRole("region", {
       name: /Ad variations comparison list/i
     })
-    expect(grid.className).toContain("lg:grid-cols-1")
-    expect(grid.className).toContain("xl:grid-cols-2")
+    expect(grid.className).toContain("ad-dock-grid")
 
     const articles = getAllByRole("article")
     expect(articles).toHaveLength(3)

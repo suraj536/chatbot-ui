@@ -10,6 +10,7 @@ import React, {
   useState
 } from "react"
 import {
+  AD_FORMATS,
   AD_VARIATION_PRESET_KEYS,
   AdVariation,
   AdVariationPresetKey,
@@ -228,31 +229,40 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
     const selectionLabel = `Select variation ${cardNumber} of ${totalVariations}: ${variation.name} (${presetLabel})${isActive ? ", active" : ""}`
     const renameErrorId = `rename-error-${variation.id}`
 
+    const thumbWidthClass =
+      config.format === "story"
+        ? "w-[48px]"
+        : config.format === "portrait"
+          ? "w-[58px]"
+          : config.format === "landscape"
+            ? "w-[88px]"
+            : "w-[68px]"
+
     return (
       <article
         aria-label={cardRegionLabel}
         data-testid={`variation-card-${variation.id}`}
         data-active={isActive ? "true" : "false"}
         className={cn(
-          "flex min-w-0 flex-col justify-between rounded-xl border p-3 transition-colors",
+          "flex min-w-0 flex-col justify-between rounded-xl border p-2 transition-colors",
           isActive
             ? "border-brand-gold bg-brand-gold-subtle/25 ring-brand-gold/30 shadow-surface ring-2"
             : "border-border bg-card hover:border-brand-blue/50 hover:shadow-surface"
         )}
       >
-        {/* Top Metadata Row */}
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        {/* Compact Top Metadata Row */}
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             <Badge
               variant={isActive ? "blue" : "secondary"}
-              className="text-[10px] font-medium"
+              className="h-4 px-1.5 text-[10px] font-medium"
             >
               {presetLabel}
             </Badge>
             {isActive && (
               <Badge
                 variant="gold"
-                className="text-[10px] font-medium"
+                className="h-4 px-1.5 text-[10px] font-medium"
               >
                 <IconCheck aria-hidden="true" className="mr-0.5 size-2.5" />
                 Active
@@ -262,23 +272,29 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
           {variation.lastExportResult && (
             <Badge
               variant="outline"
-              className="border-emerald-300 bg-emerald-50 text-[10px] font-medium text-emerald-800"
+              title={`${variation.lastExportResult.fileName} (${variation.lastExportResult.dimensions.width}×${variation.lastExportResult.dimensions.height})`}
+              className="h-4 border-emerald-300 bg-emerald-50 px-1.5 text-[10px] font-medium text-emerald-800"
             >
               Exported {variation.lastExportResult.format.toUpperCase()}
             </Badge>
           )}
         </div>
 
-        {/* Separated Preview + Semantic Selection Button (overlay covers preview container safely without nested controls) */}
-        <div className="relative">
-          <AdCanvasPreview
-            compositionInput={compositionResult.input}
-            compositionInputError={compositionResult.error}
-            compact
-            showMetaFooter={false}
-            debounceMs={30}
-            canvasTestId={`ad-variation-canvas-preview-${variation.id}`}
-          />
+        {/* Side-by-Side Thumbnail Preview + Semantic Selection Button */}
+        <div className="relative flex min-w-0 items-center gap-2.5">
+          <div
+            data-testid={`variation-thumb-${variation.id}`}
+            className={cn("shrink-0", thumbWidthClass)}
+          >
+            <AdCanvasPreview
+              compositionInput={compositionResult.input}
+              compositionInputError={compositionResult.error}
+              compact
+              showMetaFooter={false}
+              debounceMs={30}
+              canvasTestId={`ad-variation-canvas-preview-${variation.id}`}
+            />
+          </div>
 
           <button
             ref={el => onRegisterSelectButton(variation.id, el)}
@@ -287,16 +303,16 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
             aria-pressed={isActive}
             aria-label={selectionLabel}
             data-testid={`select-variation-${variation.id}`}
-            className="ring-offset-background focus-visible:ring-ring group -mx-0.5 mt-2 block w-full rounded-lg p-0.5 text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+            className="ring-offset-background focus-visible:ring-ring group min-w-0 flex-1 rounded-lg py-0.5 text-left after:absolute after:inset-0 after:rounded-lg after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
           >
-            <span className="group-hover:text-brand-blue-strong text-foreground block truncate text-xs font-semibold">
+            <span className="group-hover:text-brand-blue-strong text-foreground block truncate text-xs font-semibold leading-tight">
               {variation.name}
             </span>
-            <span className="text-muted-foreground block truncate text-[11px]">
+            <span className="text-muted-foreground mt-0.5 block truncate text-[11px] leading-tight">
               {variation.headline || "Untitled headline"}
             </span>
             <span
-              className="text-muted-foreground block truncate text-[10px]"
+              className="text-muted-foreground mt-0.5 block truncate text-[10px] leading-tight"
               title={presetHint}
             >
               CTA: {variation.callToAction || config.callToAction} · Text:{" "}
@@ -309,9 +325,9 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
         {isRenaming && (
           <form
             onSubmit={commitRename}
-            className="mt-2 space-y-1 border-t pt-2"
+            className="mt-1.5 space-y-1 border-t pt-1.5"
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <Input
                 ref={renameInputRef}
                 value={draftName}
@@ -329,14 +345,14 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 aria-invalid={Boolean(renameError)}
                 aria-describedby={renameError ? renameErrorId : undefined}
                 maxLength={60}
-                className="h-7 text-xs"
+                className="h-6 text-xs"
               />
               <Button
                 type="submit"
                 size="sm"
                 variant="secondary"
                 disabled={!draftName.trim()}
-                className="h-7 px-2 text-[11px]"
+                className="h-6 px-2 text-[11px]"
               >
                 Save
               </Button>
@@ -346,9 +362,9 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 variant="ghost"
                 onClick={cancelRename}
                 aria-label={`Cancel renaming ${disambiguatedTarget}`}
-                className="h-7 px-1.5"
+                className="h-6 px-1.5"
               >
-                <IconX aria-hidden="true" className="size-3.5" />
+                <IconX aria-hidden="true" className="size-3" />
               </Button>
             </div>
             {renameError && (
@@ -366,12 +382,12 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
 
         {/* Per-Variation Background Switcher (when Step 3 generated multiple backgrounds) */}
         {generatedBackgrounds.length > 1 && onBackgroundChange && (
-          <div className="mt-2 border-t pt-2">
+          <div className="mt-1.5 flex items-center gap-1.5 border-t pt-1.5">
             <label
               htmlFor={`variation-bg-${variation.id}`}
-              className="text-muted-foreground mb-1 block text-[10px] font-medium"
+              className="text-muted-foreground shrink-0 text-[10px] font-medium"
             >
-              Variation Background
+              Scene
             </label>
             <select
               id={`variation-bg-${variation.id}`}
@@ -380,7 +396,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               onChange={e =>
                 onBackgroundChange(variation.id, e.target.value || null)
               }
-              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-7 w-full rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-6 min-w-0 max-w-full flex-1 rounded-md border px-1.5 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
             >
               {generatedBackgrounds.map((bg, idx) => (
                 <option key={bg.id} value={bg.id}>
@@ -391,9 +407,9 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
           </div>
         )}
 
-        {/* Card Action Footer */}
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1 border-t pt-2">
-          <div className="flex flex-wrap items-center gap-1">
+        {/* Compact Card Action Footer */}
+        <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t pt-1.5">
+          <div className="flex items-center gap-0.5">
             {!isRenaming && (
               <Button
                 ref={renameButtonRef}
@@ -402,7 +418,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 size="sm"
                 onClick={beginRename}
                 aria-label={`Rename ${disambiguatedTarget}`}
-                className="h-7 gap-1 px-2 text-[11px]"
+                className="h-6 gap-1 px-1.5 text-[11px]"
               >
                 <IconEdit aria-hidden="true" className="size-3" />
                 Rename
@@ -415,7 +431,7 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
               onClick={() => onRestore(variation.id)}
               aria-label={`Restore ${disambiguatedTarget}`}
               title="Restore this variation's initial snapshot"
-              className="h-7 gap-1 px-2 text-[11px]"
+              className="h-6 gap-1 px-1.5 text-[11px]"
             >
               <IconRestore aria-hidden="true" className="size-3" />
               Restore
@@ -435,9 +451,13 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                 }
                 onClick={() => onExportVariation(variation.id)}
                 aria-label={`Export ${disambiguatedTarget}`}
-                className="h-7 gap-1 px-2 text-[11px]"
+                className="h-6 gap-1 px-1.5 text-[11px]"
               >
-                <IconDownload aria-hidden="true" className="size-3" />
+                {isExporting ? (
+                  <IconLoader2 aria-hidden="true" className="size-3 animate-spin" />
+                ) : (
+                  <IconDownload aria-hidden="true" className="size-3" />
+                )}
                 Export
               </Button>
             )}
@@ -453,9 +473,9 @@ const VariationComparisonCard: FC<VariationComparisonCardProps> = memo(
                   ? "Delete variation"
                   : "At least one variation must remain"
               }
-              className="text-destructive hover:text-destructive hover:bg-destructive/10 h-7 px-2 text-[11px] disabled:opacity-40"
+              className="text-destructive hover:text-destructive hover:bg-destructive/10 h-6 px-1.5 text-[11px] disabled:opacity-40"
             >
-              <IconTrash aria-hidden="true" className="size-3.5" />
+              <IconTrash aria-hidden="true" className="size-3" />
             </Button>
           </div>
         </div>
@@ -622,45 +642,64 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
     ]
   )
 
+  const activeFormat = AD_FORMATS[config.format]
+  const failedBatchExports = useMemo(
+    () =>
+      lastBatchExportSummary
+        ? lastBatchExportSummary.results.filter(item => !item.success)
+        : [],
+    [lastBatchExportSummary]
+  )
+
   return (
     <Card
       data-testid="ad-variation-manager"
-      className="border-border bg-card shadow-surface overflow-hidden"
+      className="ad-dock-container border-border bg-card shadow-surface overflow-hidden"
     >
-      <CardHeader className="border-border/70 border-b pb-3.5">
+      <CardHeader className="border-border/70 space-y-1 border-b px-3 py-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <IconLayoutGrid
               aria-hidden="true"
               className="text-brand-blue-strong size-4 shrink-0"
             />
-            <CardTitle className="text-base font-semibold tracking-tight">
+            <CardTitle className="text-sm font-semibold tracking-tight">
               Ad Variations & Comparison
             </CardTitle>
-            <Badge variant="outline" className="font-mono text-[11px]">
+            <Badge variant="outline" className="font-mono text-[10px]">
               {variations.length} / {MAX_AD_VARIATIONS}
             </Badge>
             {activeVariation && (
               <Badge
                 variant="gold"
                 data-testid="variation-manager-active-badge"
-                className="max-w-[200px] truncate text-[11px] font-medium"
+                className="max-w-full truncate text-[10px] font-medium sm:max-w-[200px]"
                 title={activeVariation.name}
               >
                 Active: {activeVariation.name}
               </Badge>
             )}
+            <span
+              data-testid="variation-dock-export-target"
+              className="text-muted-foreground font-mono text-[10px]"
+            >
+              {exportFormat.toUpperCase()} ·{" "}
+              {exportFormat === "png"
+                ? "Lossless"
+                : `${Math.round(exportQuality * 100)}%`}{" "}
+              · {activeFormat.width}×{activeFormat.height}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto sm:justify-end">
             <Button
               type="button"
               variant="secondary"
               size="sm"
               onClick={handleGeneratePresetsWithAnnouncement}
-              className="h-auto min-h-8 gap-1.5 whitespace-normal py-1 text-center text-xs"
+              className="h-auto min-h-7 w-full gap-1 whitespace-normal px-2.5 py-1 text-center text-[11px] sm:w-auto"
             >
-              <IconSparkles aria-hidden="true" className="size-3.5 shrink-0" />
+              <IconSparkles aria-hidden="true" className="size-3 shrink-0" />
               Generate 4 Preset Variations
             </Button>
 
@@ -673,16 +712,16 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
                   isExporting || isGeneratingCopy || !hasExportableVariation
                 }
                 onClick={onExportAllVariations}
-                className="h-8 gap-1.5 text-xs"
+                className="h-7 w-full gap-1 px-2.5 text-[11px] sm:w-auto"
               >
                 {isExporting ? (
                   <>
-                    <IconLoader2 aria-hidden="true" className="size-3.5 animate-spin" />
+                    <IconLoader2 aria-hidden="true" className="size-3 animate-spin" />
                     Exporting All...
                   </>
                 ) : (
                   <>
-                    <IconDownload aria-hidden="true" className="size-3.5" />
+                    <IconDownload aria-hidden="true" className="size-3" />
                     Export All ({variations.length})
                   </>
                 )}
@@ -690,12 +729,15 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             )}
           </div>
         </div>
-        <CardDescription className="text-xs">
-          Compare live HTML5 Canvas variations side by side using your existing copy alternatives, palette, and session backgrounds — no extra AI API calls unless you explicitly trigger an AI rewrite. Variations are kept in your current Studio session across steps.
+        <CardDescription
+          className="truncate text-[11px]"
+          title="Compare live HTML5 Canvas variations side by side using your existing copy alternatives, palette, and session backgrounds — no extra AI API calls unless you explicitly trigger an AI rewrite."
+        >
+          Compare Canvas variations side by side using existing copy & backgrounds — session-scoped, no extra AI calls unless triggered.
         </CardDescription>
       </CardHeader>
 
-      <CardContent className="space-y-4 pt-4">
+      <CardContent className="space-y-2 px-3 pb-2.5 pt-2">
         <p
           role="status"
           aria-live="polite"
@@ -706,9 +748,9 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
           {statusAnnouncement}
         </p>
 
-        {/* Toolbar: Add / Duplicate + Optional Explicit AI Copy Rewrite */}
-        <div className="border-border bg-secondary/50 flex flex-wrap items-center justify-between gap-2 rounded-lg border p-3">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {/* Compact Toolbar: Add / Duplicate + Optional Explicit AI Copy Rewrite */}
+        <div className="bg-secondary/45 flex flex-wrap items-center justify-between gap-2 rounded-lg px-2.5 py-1.5">
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             <select
               aria-label="New variation preset mode"
               value={addMode}
@@ -716,7 +758,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               onChange={e =>
                 setAddMode(e.target.value as AdVariationPresetKey | "duplicate")
               }
-              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-8 max-w-full rounded-md border px-2.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
+              className="border-input bg-card text-foreground shadow-surface ring-offset-background focus-visible:ring-ring flex h-7 min-w-0 max-w-full rounded-md border px-2 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:opacity-50"
             >
               <option value="duplicate">Duplicate Active Variation</option>
               {AD_VARIATION_PRESET_KEYS.map(key => (
@@ -731,12 +773,12 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
               size="sm"
               disabled={isAtVariationLimit}
               onClick={handleAddVariationWithAnnouncement}
-              className="h-8 gap-1 text-xs"
+              className="h-7 gap-1 px-2 text-[11px]"
             >
               {addMode === "duplicate" ? (
-                <IconCopy aria-hidden="true" className="size-3.5" />
+                <IconCopy aria-hidden="true" className="size-3" />
               ) : (
-                <IconPlus aria-hidden="true" className="size-3.5" />
+                <IconPlus aria-hidden="true" className="size-3" />
               )}
               {isAtVariationLimit
                 ? `Limit Reached (${MAX_AD_VARIATIONS})`
@@ -756,16 +798,16 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
                   ? "Select Cloudflare Workers AI or Google Gemini in Step 2 to run AI rewrites"
                   : `Rewrite active variation copy via ${formatProviderName(copyProvider)}${copyModel ? ` (${copyModel})` : ""}`
               }
-              className="h-auto min-h-8 gap-1.5 whitespace-normal py-1 text-center text-xs"
+              className="h-auto min-h-7 gap-1 whitespace-normal px-2 py-1 text-center text-[11px]"
             >
               {isGeneratingCopy ? (
                 <>
-                  <IconLoader2 aria-hidden="true" className="size-3.5 shrink-0 animate-spin" />
+                  <IconLoader2 aria-hidden="true" className="size-3 shrink-0 animate-spin" />
                   Rewriting Active Copy...
                 </>
               ) : (
                 <>
-                  <IconSparkles aria-hidden="true" className="size-3.5 shrink-0" />
+                  <IconSparkles aria-hidden="true" className="size-3 shrink-0" />
                   AI Rewrite Active Copy ({formatProviderName(copyProvider)})
                 </>
               )}
@@ -780,9 +822,9 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
             className="border-destructive/40 bg-destructive/10 text-destructive flex items-start gap-2 rounded-lg border p-2.5 text-xs"
           >
             <IconAlertCircle aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
-            <div>
+            <div className="min-w-0 flex-1">
               <p className="font-semibold">AI Copy Rewrite Notice</p>
-              <p className="text-muted-foreground mt-0.5">
+              <p className="text-muted-foreground mt-0.5 break-words">
                 {copyGenerationError}
               </p>
             </div>
@@ -793,16 +835,29 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
         {lastBatchExportSummary && (
           <div
             role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-testid="variation-batch-export-status"
             className={cn(
-              "flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2.5 text-xs",
+              "space-y-1.5 rounded-lg border p-2.5 text-xs",
               lastBatchExportSummary.failedCount > 0
                 ? "border-amber-300 bg-amber-50 text-amber-900"
                 : "border-emerald-300 bg-emerald-50 text-emerald-900"
             )}
           >
-            <div className="flex items-center gap-2">
-              <IconCheck aria-hidden="true" className="size-4 shrink-0" />
-              <span>
+            <div className="flex items-start gap-2">
+              {lastBatchExportSummary.failedCount > 0 ? (
+                <IconAlertCircle
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0 text-amber-700"
+                />
+              ) : (
+                <IconCheck
+                  aria-hidden="true"
+                  className="mt-0.5 size-4 shrink-0"
+                />
+              )}
+              <span className="min-w-0 break-words">
                 Batch Export: exported{" "}
                 <strong>{lastBatchExportSummary.exportedCount}</strong> of{" "}
                 <strong>{lastBatchExportSummary.results.length}</strong>{" "}
@@ -812,6 +867,15 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
                 .
               </span>
             </div>
+            {failedBatchExports.length > 0 && (
+              <ul className="space-y-0.5 pl-6 text-[11px] text-amber-800">
+                {failedBatchExports.map(item => (
+                  <li key={item.variationId} className="break-words">
+                    {item.variationName}: {item.error || "Export failed"}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         )}
 
@@ -820,7 +884,7 @@ export const AdVariationManager: FC<AdVariationManagerProps> = ({
           role="region"
           aria-label="Ad variations comparison list"
           data-testid="variation-comparison-grid"
-          className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2"
+          className="ad-dock-grid"
         >
           {variations.map((variation, idx) => {
             const hasDuplicateName =

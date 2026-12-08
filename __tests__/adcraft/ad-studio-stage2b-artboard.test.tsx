@@ -168,7 +168,7 @@ describe("Phase 5.6 Stage 2B — Creative Artboard & Responsive Workspace", () =
     global.fetch = originalFetch
   })
 
-  it("bounds the Studio workspace inside max-w-[1440px], orders DOM controls before the artboard for keyboard flow, and renders light-mode tokens only", () => {
+  it("bounds the Studio workspace inside max-w-[1440px], aligns natural DOM and visual order across Left Rail, Central Canvas, and Right Properties, and renders light-mode tokens only", () => {
     const studio = render(<AdStudio workspaceId="ws-stage2b" />)
     const scrollContainer = studio.getByTestId("ad-studio-scroll-container")
 
@@ -179,7 +179,8 @@ describe("Phase 5.6 Stage 2B — Creative Artboard & Responsive Workspace", () =
     expect(boundedWrapper.className).toContain("max-w-[1440px]")
     expect(boundedWrapper.className).toContain("mx-auto")
 
-    const artboardAside = studio.getByRole("complementary", {
+    const leftRail = studio.getByTestId("ad-studio-left-rail")
+    const artboardMain = studio.getByRole("main", {
       name: "Creative artboard preview"
     })
     const activeHeading = studio.getByRole("heading", {
@@ -188,22 +189,29 @@ describe("Phase 5.6 Stage 2B — Creative Artboard & Responsive Workspace", () =
     })
     const editorSection = activeHeading.closest("section") as HTMLElement
 
+    expect(leftRail).toBeTruthy()
+    expect(artboardMain).toBeTruthy()
     expect(editorSection).toBeTruthy()
-    expect(editorSection.className).toContain("order-2")
-    expect(editorSection.className).toContain("lg:order-1")
-    expect(artboardAside.className).toContain("order-1")
-    expect(artboardAside.className).toContain("lg:order-2")
 
-    // DOM source order stays controls -> artboard so keyboard Tab visits editor fields first
-    const relation = editorSection.compareDocumentPosition(artboardAside)
-    expect(relation & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Phase 6: Natural DOM & keyboard order matches visual Left Rail -> Central Canvas -> Right Properties
+    expect(leftRail.className).not.toMatch(/(?:^|\s)(?:lg:)?order-/)
+    expect(artboardMain.className).not.toMatch(/(?:^|\s)(?:lg:)?order-/)
+    expect(editorSection.className).not.toMatch(/(?:^|\s)(?:lg:)?order-/)
+    expect(
+      leftRail.compareDocumentPosition(artboardMain) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+    expect(
+      artboardMain.compareDocumentPosition(editorSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
 
     assertNoDarkUtilities(studio.container)
   })
 
-  it("toggles mobile/tablet artboard collapse cleanly while preserving desktop lg visibility", () => {
+  it("toggles mobile/tablet artboard collapse cleanly while preserving container-aware desktop visibility", () => {
     const studio = render(<AdStudio workspaceId="ws-stage2b" />)
-    const artboardAside = studio.getByRole("complementary", {
+    const artboardAside = studio.getByRole("main", {
       name: "Creative artboard preview"
     })
 
@@ -213,27 +221,27 @@ describe("Phase 5.6 Stage 2B — Creative Artboard & Responsive Workspace", () =
     const controlsId = toggleButton.getAttribute("aria-controls")
     expect(controlsId).toBeTruthy()
     expect(toggleButton.getAttribute("aria-expanded")).toBe("true")
-    expect(toggleButton.className).toContain("lg:hidden")
+    expect(toggleButton.className).toContain("ad-canvas-toggle")
 
     const contentRegion = document.getElementById(controlsId!) as HTMLElement
     expect(contentRegion).toBeTruthy()
-    expect(contentRegion.className).not.toContain("hidden")
+    expect(contentRegion.className).toContain("ad-canvas-body")
+    expect(contentRegion.getAttribute("data-collapsed")).toBe("false")
 
     fireEvent.click(toggleButton)
     expect(toggleButton.getAttribute("aria-expanded")).toBe("false")
     expect(toggleButton.textContent).toMatch(/Show preview/i)
-    expect(contentRegion.className).toContain("hidden")
-    expect(contentRegion.className).toContain("lg:block")
+    expect(contentRegion.getAttribute("data-collapsed")).toBe("true")
 
     fireEvent.click(toggleButton)
     expect(toggleButton.getAttribute("aria-expanded")).toBe("true")
     expect(toggleButton.textContent).toMatch(/Hide preview/i)
-    expect(contentRegion.className).not.toContain("hidden")
+    expect(contentRegion.getAttribute("data-collapsed")).toBe("false")
   })
 
   it("distinguishes Steps 1-3 Layout Blueprint from Step 4 Live Canvas, preserves aspect ratios, and keeps one shared canvas DOM instance", async () => {
     const studio = render(<AdStudio workspaceId="ws-stage2b" />)
-    const artboardAside = studio.getByRole("complementary", {
+    const artboardAside = studio.getByRole("main", {
       name: "Creative artboard preview"
     })
 

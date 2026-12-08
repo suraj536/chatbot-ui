@@ -349,10 +349,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
   ])
 
   return (
-    <div className="space-y-5">
+    <div className="ad-properties-container space-y-3.5">
       {/* Main Visual Generation Configuration & Preview Card */}
       <Card className="border-border bg-card shadow-surface overflow-hidden">
-        <CardHeader className="border-border/70 border-b pb-4">
+        <CardHeader className="border-border/70 border-b px-4 py-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="gold" className="text-xs font-medium">
@@ -391,10 +391,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
           </CardDescription>
         </CardHeader>
 
-        <CardContent className="space-y-6 pt-5">
+        <CardContent className="space-y-4 px-4 pb-4 pt-3.5">
           {/* Format Summary Bar */}
-          <div className="border-border bg-secondary/50 grid grid-cols-1 gap-3 rounded-lg border p-3.5 text-xs sm:grid-cols-3">
-            <div>
+          <div className="ad-prop-grid-3 border-border bg-secondary/50 rounded-lg border p-3 text-xs">
+            <div className="min-w-0">
               <span className="text-muted-foreground block text-[11px]">
                 Advertisement Format
               </span>
@@ -402,7 +402,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 {currentFormat.label}
               </span>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-muted-foreground block text-[11px]">
                 Target Dimensions
               </span>
@@ -410,13 +410,13 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 {currentFormat.width} × {currentFormat.height} px
               </span>
             </div>
-            <div>
+            <div className="min-w-0">
               <span className="text-muted-foreground block text-[11px]">
                 {activeProvider === "cloudflare"
                   ? "Cloudflare Target Dimensions"
                   : "Stability AI Aspect Ratio"}
               </span>
-              <span className="text-foreground font-medium">
+              <span className="text-foreground break-words font-medium">
                 {activeProvider === "cloudflare"
                   ? `${cloudflareDimensions.width} × ${cloudflareDimensions.height} px (${cloudflareDimensions.aspectRatio})`
                   : `${stabilityAspectRatio}${config.format === "landscape" ? " (fitted to 1.91:1)" : ""}`}
@@ -433,9 +433,9 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               className="border-destructive/40 bg-destructive/10 text-destructive ring-offset-background focus-visible:ring-ring flex items-start gap-3 rounded-lg border p-3.5 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
             >
               <IconAlertCircle className="mt-0.5 size-4 shrink-0" />
-              <div className="flex-1">
+              <div className="min-w-0 flex-1">
                 <p className="font-semibold">Visual Generation Error</p>
-                <p className="text-muted-foreground mt-0.5">{visualGenerationError}</p>
+                <p className="text-muted-foreground mt-0.5 break-words">{visualGenerationError}</p>
               </div>
             </div>
           )}
@@ -571,7 +571,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                   : "visual-bg-prompt-help"
               }
               className={cn(
-                "text-sm",
+                "min-h-[104px] resize-y text-sm leading-relaxed",
                 promptError && "border-destructive focus-visible:ring-destructive"
               )}
             />
@@ -579,14 +579,14 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               <p
                 id="visual-bg-prompt-error"
                 role="alert"
-                className="text-destructive flex items-center gap-1 text-xs"
+                className="text-destructive flex items-start gap-1 break-words text-xs"
               >
-                <IconAlertCircle aria-hidden="true" className="size-3.5 shrink-0" />
+                <IconAlertCircle aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                 {promptError}
               </p>
             )}
             {selectedBackground && isVisualPromptStale && (
-              <p className="border-border bg-secondary/60 text-muted-foreground rounded border px-2.5 py-1.5 text-[11px]">
+              <p className="border-border bg-secondary/60 text-muted-foreground break-words rounded border px-2.5 py-1.5 text-[11px]">
                 <span className="text-foreground font-medium">
                   Prompt used for selected image:{" "}
                 </span>
@@ -596,11 +596,11 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
           </div>
 
           {/* Provider Selection */}
-          <fieldset className="space-y-2">
+          <fieldset className="border-border/70 space-y-2 border-t pt-4">
             <legend className="text-foreground text-xs font-semibold">
               Image Generation Provider
             </legend>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="ad-prop-grid-2">
               {VISUAL_PROVIDER_OPTIONS.map(providerOpt => {
                 const isSelected = activeProvider === providerOpt.id
                 return (
@@ -649,14 +649,14 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                 ? "Cloudflare Workers AI Model"
                 : "Stability AI Model"}
             </legend>
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="ad-prop-grid-2">
               {visibleModels.map(option => {
                 const isSelected = visualModel === option.modelId
                 return (
                   <label
                     key={option.modelId}
                     className={cn(
-                      "focus-within:ring-ring focus-within:ring-offset-background relative flex cursor-pointer flex-col items-start rounded-lg border p-3 text-left transition-colors focus-within:ring-2 focus-within:ring-offset-2",
+                      "focus-within:ring-ring focus-within:ring-offset-background relative flex min-w-0 cursor-pointer flex-col items-start rounded-lg border p-3 text-left transition-colors focus-within:ring-2 focus-within:ring-offset-2",
                       isGeneratingVisual && "cursor-not-allowed opacity-50",
                       isSelected
                         ? "border-brand-gold bg-brand-gold-subtle/60 shadow-surface ring-brand-gold/25 ring-1"
@@ -681,13 +681,13 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                         {option.displayName}
                       </span>
                       {isSelected && (
-                        <Badge variant="gold" className="h-4 px-1.5 text-[10px]">
+                        <Badge variant="gold" className="h-4 shrink-0 px-1.5 text-[10px]">
                           Selected
                         </Badge>
                       )}
                     </div>
                     {activeProvider === "cloudflare" && (
-                      <code className="text-muted-foreground mt-0.5 text-[10px]">
+                      <code className="text-muted-foreground mt-0.5 break-all text-[10px]">
                         {option.modelId}
                       </code>
                     )}
@@ -725,9 +725,9 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               {isAdvancedExpanded && (
                 <div
                   id="visual-advanced-options"
-                  className="grid grid-cols-1 gap-4 border-t p-4 sm:grid-cols-2"
+                  className="ad-prop-grid-2 border-t p-4"
                 >
-                  <div className="space-y-1.5 sm:col-span-2">
+                  <div className="ad-prop-span-2 min-w-0 space-y-1.5">
                     <div className="flex items-center justify-between">
                       <Label
                         htmlFor="visual-negative-prompt"
@@ -764,7 +764,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
                       <p
                         id="visual-negative-prompt-error"
                         role="alert"
-                        className="text-destructive text-xs"
+                        className="text-destructive break-words text-xs"
                       >
                         {negPromptError}
                       </p>
@@ -989,7 +989,7 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               )}
             </div>
           ) : (
-            <div className="border-border bg-secondary/35 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 text-center">
+            <div className="border-border bg-secondary/35 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-5 text-center">
               <div className="border-brand-gold/30 bg-brand-gold-subtle text-brand-gold-text shadow-surface mb-3 flex size-12 items-center justify-center rounded-full border">
                 <IconPhoto aria-hidden="true" className="size-6" />
               </div>
@@ -1045,10 +1045,10 @@ export const AdStudioVisualStep: FC<AdStudioVisualStepProps> = ({
               size="sm"
               onClick={onNextStep}
               disabled={isGeneratingVisual}
-              className="gap-2"
+              className="h-auto min-h-9 w-full gap-2 whitespace-normal py-1.5 text-center sm:w-auto"
             >
               Continue to Composition & Export
-              <IconArrowRight aria-hidden="true" className="size-4" />
+              <IconArrowRight aria-hidden="true" className="size-4 shrink-0" />
             </Button>
           </div>
         </CardContent>
